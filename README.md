@@ -265,8 +265,3 @@ Then open the **Pixel HQ** tab in the bottom panel (or run **Pixel HQ: Show Offi
 - The office takes 55% of the floor and the lounge 45%. The office seats 40 with team tables (60 in the bullpen, 15 with desks or cubicles); the lounge holds about 55 agents comfortably and 95 at a squeeze. Big rosters get crowded: set `pixelOffice.agentRoster` to `project` or `off`. A called agent whose department column is full takes the nearest free desk, or stands beside its caller's desk if none is free. A department with more busy agents than seats overflows into its neighbours' seats.
 - Without hooks, a `/clear` is followed only if that agent's terminal is the focused one when the new session starts.
 - Transcript format details are internal to Claude Code and may change between versions.
-
-## Credits
-
-Inspired by [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca.
-This is an independent implementation; all art here is drawn procedurally in `media/sprites.js`.
