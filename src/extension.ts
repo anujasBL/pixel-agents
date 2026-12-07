@@ -1,0 +1,357 @@
+import { randomBytes } from 'crypto';
+import * as vscode from 'vscode';
+import { AgentManager, PALETTE_COUNT } from './agentManager';
+import { agentLabel, assignDepartments, Department, listAgentDefs } from './agents';
+import { hooksInstalled, installHooks, uninstallHooks } from './hooks';
+import { AgentView } from './types';
+
+const VIEW_ID = 'pixelOffice.view';
+
+/** The office name: the setting, else the workspace name, else a generic one. */
+function officeName(): string {
+  const set = vscode.workspace.getConfiguration('pixelOffice').get<string>('officeName', '').trim();
+  return set || vscode.workspace.name || 'Pixel Office';
+}
+
+const LAYOUTS = ['teamTables', 'bullpen', 'desks', 'cubicles'] as const;
+type OfficeLayout = (typeof LAYOUTS)[number];
+
+function officeLayout(): OfficeLayout {
+  const v = vscode.workspace.getConfiguration('pixelOffice').get<string>('layout', 'teamTables');
+  return (LAYOUTS as readonly string[]).includes(v) ? (v as OfficeLayout) : 'teamTables';
+}
+
+/** Saves the layout where it is already set (workspace beats user), else for the user. */
+async function setOfficeLayout(layout: string): Promise<void> {
+  if (!(LAYOUTS as readonly string[]).includes(layout)) return;
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  const inspect = config.inspect<string>('layout');
+  const target = inspect?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await config.update('layout', layout, target);
+}
+
+async function pickOfficeLayout(): Promise<void> {
+  const current = officeLayout();
+  const items = [
+    { id: 'teamTables', label: 'Team tables', description: 'Two shared 4-seat tables · 8 seats per department' },
+    { id: 'bullpen', label: 'Bullpen', description: 'Three team tables · 12 seats per department' },
+    { id: 'desks', label: 'Desks', description: 'One desk each · 3 seats per department' },
+    { id: 'cubicles', label: 'Cubicles', description: 'Desks with partition walls · 3 seats per department' },
+  ].map((i) => ({ ...i, label: (i.id === current ? '$(check) ' : '') + i.label }));
+  const pick = await vscode.window.showQuickPick(items, { title: 'Office layout' });
+  if (pick) await setOfficeLayout(pick.id);
+}
+
+async function renameOffice(): Promise<void> {
+  const name = await vscode.window.showInputBox({
+    title: 'Name this office',
+    value: officeName(),
+    prompt: 'Shown on the office wall and in the panel title. Leave empty to use the workspace name.',
+    validateInput: (v) => (v.trim().length > 40 ? 'Keep it under 40 characters' : undefined),
+  });
+  if (name === undefined) return;
+  const target = vscode.workspace.workspaceFolders?.length
+    ? vscode.ConfigurationTarget.Workspace
+    : vscode.ConfigurationTarget.Global;
+  await vscode.workspace.getConfiguration('pixelOffice').update('officeName', name.trim() || undefined, target);
+}
+
+/** Desk columns in the office: one department each. */
+const DESK_COLUMNS = 5;
+
+interface RosterAgent {
+  name: string;
+  label: string;
+  description: string;
+  scope: string;
+  folder?: string;
+  /** Department id, when departments are on. */
+  dept?: string;
+}
+
+/** Custom agents shown in the lounge (per pixelOffice.agentRoster), grouped into departments. */
+function rosterAgents(): { agents: RosterAgent[]; departments: Department[] } {
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  const mode = config.get<string>('agentRoster', 'all');
+  if (mode === 'off') return { agents: [], departments: [] };
+  const byName = new Map<string, { name: string; description: string; scope: string; folder?: string; department?: string }>();
+  for (const f of vscode.workspace.workspaceFolders ?? []) {
+    for (const d of listAgentDefs(f.uri.fsPath)) {
+      if (d.scope === 'project' && !byName.has(d.name)) byName.set(d.name, { ...d, folder: f.uri.fsPath });
+    }
+  }
+  if (mode === 'all') {
+    for (const d of listAgentDefs(undefined)) if (!byName.has(d.name)) byName.set(d.name, { ...d });
+  }
+  const names = [...byName.keys()];
+  const defs = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const useDepts = config.get<boolean>('departments', true);
+  const overrides = config.get<Record<string, string>>('departmentOverrides', {}) ?? {};
+  const { departments, byAgent } = useDepts && defs.length
+    ? assignDepartments(defs, DESK_COLUMNS, overrides)
+    : { departments: [] as Department[], byAgent: new Map<string, string>() };
+  const agents = defs.map(({ department: _d, ...d }) => ({
+    ...d,
+    label: agentLabel(d.name, names),
+    ...(byAgent.has(d.name) ? { dept: byAgent.get(d.name) } : {}),
+  }));
+  return { agents, departments };
+}
+
+class OfficeViewProvider implements vscode.WebviewViewProvider {
+  private view?: vscode.WebviewView;
+  private ready = false;
+  private lastRoster = '';
+  private openLauncherWhenReady = false;
+
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly manager: AgentManager,
+  ) {
+    context.subscriptions.push(
+      manager.onDidChange((agents) => this.post({ type: 'agents', agents })),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.postInit()),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('pixelOffice.sound') || e.affectsConfiguration('pixelOffice.officeName')) this.postInit();
+        if (['agentRoster', 'departments', 'departmentOverrides'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postRoster();
+        if (e.affectsConfiguration('pixelOffice.layout')) this.rerender();
+      }),
+    );
+    // Agent files come and go: re-read the roster now and then (listAgentDefs caches for 10 s).
+    const timer = setInterval(() => this.postRoster(), 10_000);
+    context.subscriptions.push({ dispose: () => clearInterval(timer) });
+  }
+
+  /** The layout is fixed when the page loads: reload the page to switch. Characters are placed again at once. */
+  private rerender(): void {
+    if (!this.view) return;
+    this.ready = false;
+    this.lastRoster = '';
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
+    this.view.webview.html = this.html(this.view.webview, media);
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    this.ready = false;
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = this.html(view.webview, media);
+    this.updateTitle();
+    view.webview.onDidReceiveMessage((m) => this.onMessage(m));
+    view.onDidDispose(() => {
+      this.view = undefined;
+      this.ready = false;
+    });
+  }
+
+  async openLauncher(): Promise<void> {
+    if (this.view && this.ready) {
+      this.view.show(true);
+      this.post({ type: 'openLauncher' });
+      return;
+    }
+    this.openLauncherWhenReady = true;
+    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+  }
+
+  private post(msg: unknown): void {
+    if (this.view && this.ready) void this.view.webview.postMessage(msg);
+  }
+
+  private postRoster(force = false): void {
+    if (!this.view || !this.ready) return;
+    const { agents, departments } = rosterAgents();
+    const json = JSON.stringify({ agents, departments });
+    if (!force && json === this.lastRoster) return;
+    this.lastRoster = json;
+    this.post({ type: 'roster', agents, departments });
+  }
+
+  private updateTitle(): void {
+    if (this.view) this.view.title = officeName();
+  }
+
+  private postInit(): void {
+    this.updateTitle();
+    this.post({
+      officeName: officeName(),
+      type: 'init',
+      folders: (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, path: f.uri.fsPath })),
+      sound: vscode.workspace.getConfiguration('pixelOffice').get<boolean>('sound', true),
+      hooks: hooksInstalled(),
+      palettes: PALETTE_COUNT,
+    });
+  }
+
+  private async onMessage(m: any): Promise<void> {
+    switch (m?.type) {
+      case 'ready':
+        this.ready = true;
+        this.postInit();
+        this.postRoster(true); // before the agents, so roster characters are placed in one go
+        this.post({ type: 'agents', agents: this.manager.current });
+        if (this.openLauncherWhenReady) {
+          this.openLauncherWhenReady = false;
+          this.post({ type: 'openLauncher' });
+        }
+        break;
+      case 'launch': {
+        let folder: string | undefined = typeof m.folder === 'string' && m.folder ? m.folder : undefined;
+        if (!folder) {
+          const picked = await vscode.window.showOpenDialog({
+            canSelectFolders: true,
+            canSelectFiles: false,
+            openLabel: 'Launch agent here',
+          });
+          folder = picked?.[0]?.fsPath;
+        }
+        if (!folder) return;
+        this.manager.launch({
+          name: String(m.name ?? ''),
+          palette: Number(m.palette) || 0,
+          folder,
+          agent: typeof m.agent === 'string' && m.agent ? m.agent : undefined,
+        });
+        break;
+      }
+      case 'listAgents': {
+        const folder = typeof m.folder === 'string' && m.folder ? m.folder : undefined;
+        const defs = listAgentDefs(folder);
+        const names = defs.map((d) => d.name);
+        this.post({
+          type: 'agentDefs',
+          folder: folder ?? '',
+          agents: defs.map((d) => ({ ...d, label: agentLabel(d.name, names) })),
+        });
+        break;
+      }
+      case 'focus':
+        this.manager.focus(String(m.id));
+        break;
+      case 'close':
+        await this.manager.close(String(m.id));
+        break;
+      case 'setSound':
+        await vscode.workspace
+          .getConfiguration('pixelOffice')
+          .update('sound', !!m.on, vscode.ConfigurationTarget.Global);
+        break;
+      case 'renameOffice':
+        await renameOffice();
+        break;
+      case 'setLayout':
+        await setOfficeLayout(String(m.layout));
+        break;
+      case 'installHooks':
+        await installHooks(this.context.extensionUri);
+        this.postInit();
+        break;
+    }
+  }
+
+  private html(webview: vscode.Webview, media: vscode.Uri): string {
+    const nonce = randomBytes(16).toString('base64');
+    const uri = (f: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, f)).toString();
+    const csp = [
+      "default-src 'none'",
+      `img-src ${webview.cspSource} data:`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `script-src 'nonce-${nonce}'`,
+    ].join('; ');
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${uri('office.css')}">
+<title>Pixel Office</title>
+</head>
+<body data-layout="${officeLayout()}">
+<div id="app">
+  <div id="toolbar">
+    <button id="add" class="primary" title="Launch a new Claude Code agent">+ Agent</button>
+    <div id="chips"></div>
+    <div class="spacer"></div>
+    <button id="layoutBtn" class="ghost" title="Change the office layout" aria-haspopup="true">Layout</button>
+    <button id="hooks" class="ghost" hidden title="Install Claude Code hooks for exact approval / done detection">Precise status</button>
+    <button id="sound" class="icon" title="Sound when an agent needs you"></button>
+    <button id="zoomOut" class="icon" title="Zoom out">−</button>
+    <button id="zoomFit" class="icon" title="Fit office to panel">⤢</button>
+    <button id="zoomIn" class="icon" title="Zoom in">+</button>
+  </div>
+  <div id="stage">
+    <canvas id="office"></canvas>
+    <div id="empty" hidden>No agents yet. Click <b>+ Agent</b> to launch Claude Code.</div>
+    <div id="tip" hidden></div>
+  </div>
+</div>
+<div id="layoutMenu" role="menu" hidden></div>
+<div id="launcher" hidden>
+  <form id="launchForm" class="dialog">
+    <h2>New agent</h2>
+    <label class="field-label">Character</label>
+    <div id="characters"></div>
+    <label class="field-label" for="agentFolder">Project folder</label>
+    <select id="agentFolder"></select>
+    <label class="field-label" for="agentType">Claude agent</label>
+    <select id="agentType"><option value="">Default Claude (no custom agent)</option></select>
+    <div id="agentHint" class="hint"></div>
+    <label class="field-label" for="agentName">Name</label>
+    <input id="agentName" maxlength="24" autocomplete="off" spellcheck="false">
+    <div class="actions">
+      <button type="button" id="cancelLaunch" class="ghost">Cancel</button>
+      <button type="submit" class="primary">Launch</button>
+    </div>
+  </form>
+</div>
+<script nonce="${nonce}" src="${uri('sprites.js')}"></script>
+<script nonce="${nonce}" src="${uri('office.js')}"></script>
+</body>
+</html>`;
+  }
+}
+
+function attentionCount(agents: AgentView[]): number {
+  return agents.filter((a) => a.status === 'permission' || a.status === 'question').length;
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  const manager = new AgentManager(context);
+  const provider = new OfficeViewProvider(context, manager);
+
+  const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+  status.command = 'pixelOffice.show';
+  const updateStatus = (agents: AgentView[]) => {
+    if (!agents.length) {
+      status.hide();
+      return;
+    }
+    const need = attentionCount(agents);
+    const working = agents.filter((a) => a.status === 'tool' || a.status === 'thinking').length;
+    status.text = `$(hubot) ${agents.length}${need ? `  $(bell-dot) ${need}` : working ? `  $(sync~spin) ${working}` : ''}`;
+    status.tooltip = agents
+      .map((a) => `${a.name} (${a.folder}): ${a.label}${a.detail ? ' · ' + a.detail : ''}`)
+      .join('\n');
+    status.backgroundColor = need ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+    status.show();
+  };
+
+  context.subscriptions.push(
+    manager,
+    status,
+    manager.onDidChange(updateStatus),
+    vscode.window.registerWebviewViewProvider(VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand('pixelOffice.show', () => vscode.commands.executeCommand(`${VIEW_ID}.focus`)),
+    vscode.commands.registerCommand('pixelOffice.newAgent', () => provider.openLauncher()),
+    vscode.commands.registerCommand('pixelOffice.renameOffice', () => renameOffice()),
+    vscode.commands.registerCommand('pixelOffice.changeLayout', () => pickOfficeLayout()),
+    vscode.commands.registerCommand('pixelOffice.installHooks', () => installHooks(context.extensionUri)),
+    vscode.commands.registerCommand('pixelOffice.uninstallHooks', () => uninstallHooks()),
+  );
+}
+
+export function deactivate(): void {
+  // Disposables registered on the context clean up everything.
+}
