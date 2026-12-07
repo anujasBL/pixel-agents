@@ -2,7 +2,7 @@
   "name": "pixel-office",
   "displayName": "Pixel Office for Claude Code",
   "description": "A pixel-art office where your Claude Code agents come to life as animated characters.",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -234,6 +234,18 @@
           "type": "boolean",
           "default": true,
           "description": "Let the sky and the office lights follow your clock (off: always daytime)."
+        },
+        "pixelOffice.approveFromOffice": {
+          "type": "boolean",
+          "default": false,
+          "description": "Answer Claude's permission requests in the office (Allow / Deny / Deny & stop). While the office is visible, a request waits up to pixelOffice.approvalWaitSeconds for your answer there before Claude Code shows its usual dialog. Needs the Pixel Office hooks."
+        },
+        "pixelOffice.approvalWaitSeconds": {
+          "type": "number",
+          "default": 30,
+          "minimum": 5,
+          "maximum": 110,
+          "description": "With approveFromOffice: how long a permission request waits for an answer in the office before Claude Code asks in its own dialog."
         },
         "pixelOffice.effects": {
           "type": "boolean",

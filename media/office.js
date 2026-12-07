@@ -434,6 +434,7 @@
     dayNight: true,
     effects: true,
     showExternalSessions: true,
+    approveFromOffice: false,
   };
   let agents = [];
   let roster = []; // custom agents from .claude/agents: [{ name, label, description, scope, folder, dept }]
@@ -789,7 +790,10 @@
         actor.doneUntil = t + DONE_BUBBLE_MS;
         if (isLead(actor)) say(actor, pickLine(DONE_LINES, actor), 'done');
       }
-      if (isLead(actor) && status === 'permission') say(actor, 'I need your approval!', 'alert');
+      if (isLead(actor) && status === 'permission') {
+        const ap = actor.view && actor.view.approval;
+        say(actor, ap ? `May I use ${ap.tool}${ap.detail ? ': ' + trunc(ap.detail, 40) : ''}?` : 'I need your approval!', 'alert');
+      }
       if (isLead(actor) && status === 'question') say(actor, 'I have a question for you', 'alert');
       if (!BUSY.has(status)) actor.idleSince = t;
       actor.lastStatus = status;
@@ -3292,7 +3296,7 @@
         ? `<div class="tip-title">${escapeHtml(v.name)}</div><div class="tip-sub">Working for ★ ${escapeHtml(actor.parentName || '')} · ${escapeHtml(v.agentType)}</div>${deptLine}
           ${v.task ? `<div class="tip-task">Task: ${escapeHtml(v.task)}</div>` : ''}
           <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>
-          <div class="tip-hint">Click to open ${escapeHtml(actor.parentName || 'its')} terminal</div>`
+          <div class="tip-hint">Click for ★ ${escapeHtml(actor.parentName || 'its lead')}'s actions</div>`
         : `<div class="tip-title">${escapeHtml(v.name)}</div><div class="tip-sub">${escapeHtml(v.agentType)} · ${kind}</div>${deptLine}${desc}
           <div class="tip-status idle">Waiting for a call · ${where}</div>
           <div class="tip-hint">Click to start a session as this agent</div>`;
@@ -3319,7 +3323,7 @@
         ${contextBar(v)}
         ${teamLine}
         ${skillsAndRules(v)}
-        <div class="tip-hint">${v.hasTerminal ? 'Click to open its terminal' : 'Started outside Pixel Office'}</div>`;
+        <div class="tip-hint">Click to open its ${v.channel === 'terminal' ? 'terminal' : v.channel === 'chat' ? 'chat' : 'actions'}, send a message or stop it</div>`;
     }
     tip.innerHTML = html;
     placeTip(e);
@@ -3333,8 +3337,9 @@
       const wp = worldFromEvent(e);
       const hit = hitTest(wp);
       if (hit && hit.isRoster && !hit.parentId) openLauncher({ agent: hit.view.agentType, folder: hit.view.folder });
-      else if (hit) vscode.postMessage({ type: 'focus', id: hit.parentId || hit.id });
+      else if (hit) openCard(isLead(hit) ? hit : actors.get(hit.parentId), e);
       else if (overSign(wp)) vscode.postMessage({ type: 'renameOffice' });
+      if (!hit) closeCard();
     }
     drag = null;
   });
@@ -3416,7 +3421,7 @@
   // ------------------------------------------------------------------ speech bubbles
 
   const DONE_LINES = ["I'm done ✓", 'All done!', 'Done. Your turn!', 'Finished ✓'];
-  const SPEECH_BORDER = { call: '#f2c14e', reply: '#7fb2ff', report: '#7fb2ff', done: '#36b979', alert: '#f2a33c', fail: '#e5584f', bye: '#36b979' };
+  const SPEECH_BORDER = { you: '#4f86f7', call: '#f2c14e', reply: '#7fb2ff', report: '#7fb2ff', done: '#36b979', alert: '#f2a33c', fail: '#e5584f', bye: '#36b979' };
 
   /** The same line for the same agent, but varied across agents and turns. */
   function pickLine(lines, actor) {
@@ -3764,6 +3769,8 @@
     { key: 'dayNight', name: 'Day and night', desc: 'Sky and lights follow your clock' },
     { key: 'effects', name: 'Paper planes and rockets', desc: 'Calls, reports and pushes fly across the office' },
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
+    { section: 'Control' },
+    { key: 'approveFromOffice', name: 'Approve from the office', desc: 'Answer permission requests here. While the office is visible, Claude waits up to 30 s for you before asking in the chat. Needs the hooks' },
   ];
   const settingsBtn = document.getElementById('settingsBtn');
   const settingsMenu = document.getElementById('settingsMenu');
@@ -3989,6 +3996,163 @@
     }
   });
 
+  // ------------------------------------------------------------------ agent card
+
+  /**
+   * Clicking a lead (or one of its team) opens its card: open its terminal or chat, send it a message,
+   * stop it, and answer a permission request that is waiting for the office.
+   */
+  const cardEl = document.getElementById('agentCard');
+  let card = null; // { actor, x, y, sig, answered, noticeTimer }
+  const OPEN_LABEL = { terminal: 'Open terminal', chat: 'Open chat', none: 'Open' };
+
+  function openCard(actor, e) {
+    if (!actor || !actor.view || !cardEl) return;
+    tip.hidden = true;
+    settingsMenu.hidden = true;
+    layoutMenu.hidden = true;
+    card = { actor, x: e.clientX, y: e.clientY, sig: '', answered: null, noticeTimer: 0 };
+    cardEl.innerHTML = `<div class="card-top"></div>
+      <form class="card-msg"><input type="text" maxlength="4000" aria-label="Message"><button type="submit" class="primary">Send</button></form>
+      <div class="card-note" aria-live="polite"></div>`;
+    cardEl.querySelector('.card-msg').onsubmit = (ev) => {
+      ev.preventDefault();
+      const input = cardEl.querySelector('.card-msg input');
+      const text = input.value.trim();
+      if (!text || !card) return;
+      vscode.postMessage({ type: 'sendPrompt', id: card.actor.id, text });
+      if (card.actor.view.channel === 'terminal') say(card.actor, 'You: ' + text, 'you');
+      input.value = '';
+    };
+    cardEl.hidden = false;
+    renderCardTop(true);
+    placeCard();
+    const focus = cardEl.querySelector('[data-act="allow"]') || cardEl.querySelector('.card-msg input:not([disabled])');
+    if (focus) focus.focus();
+  }
+
+  function closeCard() {
+    if (!card) return;
+    clearTimeout(card.noticeTimer);
+    card = null;
+    cardEl.hidden = true;
+  }
+
+  function placeCard() {
+    const w = cardEl.offsetWidth;
+    const h = cardEl.offsetHeight;
+    // Keep it over the office: the bottom of the window may hold other controls.
+    const r = canvas.getBoundingClientRect();
+    const bottom = Math.min(window.innerHeight, r.bottom > 0 ? r.bottom : window.innerHeight);
+    let x = card.x + 14;
+    if (x + w > window.innerWidth - 6) x = card.x - 14 - w;
+    cardEl.style.left = Math.max(6, x) + 'px';
+    cardEl.style.top = Math.max(6, Math.min(bottom - h - 6, card.y - 30)) + 'px';
+    card.h = h;
+  }
+
+  function cardApproval(v) {
+    const ap = v.approval;
+    return ap && ap.until > Date.now() && (!card || card.answered !== ap.id) ? ap : null;
+  }
+
+  function renderCardTop(force) {
+    const a = card.actor;
+    const v = a.view;
+    const ap = cardApproval(v);
+    const busy = BUSY.has(v.status);
+    const sig = JSON.stringify([v.name, v.status, v.label, v.detail, v.channel, ap && ap.id, features.approveFromOffice]);
+    if (!force && sig === card.sig) return;
+    card.sig = sig;
+    const waiting = v.status === 'permission' || v.status === 'question';
+    let html = `<div class="card-head"><span class="lead-badge">★</span><span class="card-name">${escapeHtml(v.name)}</span><button type="button" class="card-x" data-act="close" aria-label="Close" title="Close (Esc)">×</button></div>
+      <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>`;
+    if (ap) {
+      html += `<div class="approval"><div class="approval-title">🔔 Wants to use <b>${escapeHtml(ap.tool)}</b></div>${ap.detail ? `<code>${escapeHtml(ap.detail)}</code>` : ''}
+        <div class="approval-btns"><button type="button" class="primary" data-act="allow">Allow</button><button type="button" data-act="deny">Deny</button><button type="button" data-act="stop-deny" title="Deny it and end Claude's turn">Deny &amp; stop</button></div>
+        <div class="approval-foot"><button type="button" class="link" data-act="ask">Answer in the chat instead</button><span class="countdown"></span></div></div>`;
+    } else if (waiting) {
+      const where = v.channel === 'terminal' ? 'its terminal' : v.channel === 'chat' ? 'its chat' : 'the terminal it runs in';
+      const tipText = v.status === 'permission' && !features.approveFromOffice ? ' Or turn on <b>Approve from the office</b> in ⚙ to answer here next time.' : '';
+      html += `<div class="card-hint">${v.status === 'question' ? 'It has a question for you.' : 'It needs your approval.'} Answer in ${where}.${tipText}</div>`;
+    }
+    html += `<div class="card-actions"><button type="button" data-act="open"${v.channel === 'none' ? ' disabled title="It runs in a terminal outside Pixel Office"' : ''}>${OPEN_LABEL[v.channel] || 'Open'}</button>`;
+    if (busy && v.channel !== 'none') html += `<button type="button" data-act="stop" title="${v.channel === 'terminal' ? 'Press Esc in its terminal' : 'Opens its chat: press Esc there'}">■ Stop</button>`;
+    html += '</div>';
+    cardEl.querySelector('.card-top').innerHTML = html;
+    const input = cardEl.querySelector('.card-msg input');
+    const send = cardEl.querySelector('.card-msg button');
+    input.placeholder =
+      v.channel === 'terminal' ? `Message ${v.name}…` : v.channel === 'chat' ? `Message ${v.name} (opens its chat)…` : 'Runs outside Pixel Office: no messages';
+    input.disabled = send.disabled = v.channel === 'none';
+    updateCardCountdown();
+    if (card.h !== undefined && card.h !== cardEl.offsetHeight) placeCard();
+  }
+
+  function refreshCard() {
+    if (!card) return;
+    const actor = actors.get(card.actor.id);
+    if (!actor || actor.leaving || !actor.view) return closeCard();
+    card.actor = actor;
+    renderCardTop(false);
+  }
+
+  /** Seconds left before the request goes to the chat; the block goes when time is up. */
+  function updateCardCountdown() {
+    if (!card) return;
+    const ap = card.actor.view && card.actor.view.approval;
+    const el = cardEl.querySelector('.countdown');
+    if (!ap || !el) return;
+    const left = Math.ceil((ap.until - Date.now()) / 1000);
+    if (left <= 0) return renderCardTop(true);
+    el.textContent = `${left} s left`;
+    el.title = `After ${left} s the question appears in its chat as usual`;
+  }
+
+  function showCardNotice(text) {
+    if (!card || !text) return;
+    const note = cardEl.querySelector('.card-note');
+    note.textContent = text;
+    clearTimeout(card.noticeTimer);
+    card.noticeTimer = setTimeout(() => (note.textContent = ''), 5000);
+  }
+
+  if (cardEl) {
+    cardEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act]');
+      if (!b || !card || b.disabled) return;
+      const a = card.actor;
+      const act = b.dataset.act;
+      if (act === 'close') return closeCard();
+      if (act === 'open') {
+        vscode.postMessage({ type: 'focus', id: a.id });
+        return closeCard();
+      }
+      if (act === 'stop') {
+        vscode.postMessage({ type: 'stop', id: a.id });
+        return;
+      }
+      const ap = a.view.approval;
+      if (!ap) return;
+      const decision = { allow: 'allow', deny: 'deny', 'stop-deny': 'stop', ask: 'ask' }[act];
+      if (!decision) return;
+      vscode.postMessage({ type: 'decide', id: a.id, requestId: ap.id, decision });
+      card.answered = ap.id;
+      const reply = { allow: 'Thanks! Going ahead', deny: "OK, I won't", stop: 'OK, stopping here', ask: 'Asking in the chat' }[decision];
+      say(a, reply, decision === 'allow' ? 'done' : 'reply');
+      renderCardTop(true);
+      if (decision === 'ask') vscode.postMessage({ type: 'focus', id: a.id });
+    });
+    document.addEventListener('click', (e) => {
+      // The path, not contains(): a card button may already be gone after the card re-rendered.
+      const path = e.composedPath();
+      if (card && !path.includes(cardEl) && e.target !== canvas && !path.some((n) => n.id === 'chips')) closeCard();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && card) closeCard();
+    });
+  }
+
   // ------------------------------------------------------------------ launcher
 
   const launcher = document.getElementById('launcher');
@@ -4148,6 +4312,7 @@
         soundForChanges(agents);
         syncActors(agents);
         renderChips();
+        refreshCard();
         break;
       case 'roster':
         roster = Array.isArray(m.agents) ? m.agents : [];
@@ -4159,6 +4324,9 @@
         break;
       case 'openLauncher':
         openLauncher();
+        break;
+      case 'notice':
+        if (card && card.actor.id === m.id) showCardNotice(String(m.text || ''));
         break;
     }
   });
@@ -4182,6 +4350,7 @@
       stepSpeech(actor, t);
     }
     for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
+    if (card && Math.floor(t / 250) !== Math.floor((t - dt * 1000) / 250)) updateCardCountdown();
     launchRockets(t);
 
     layout();

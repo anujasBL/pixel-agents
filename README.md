@@ -100,7 +100,8 @@ needs your approval, and heads back to the lounge when it's done.
   moon), the wall clock tells the local time, and after dark the office dims to lamp light at occupied
   seats and the glow of the lounge's screens and machines.
 - **Settings.** The ⚙ button in the toolbar opens switches for the chime, action tones, background music,
-  speech bubbles, the leads table, day and night, paper planes and rockets, and sessions started elsewhere.
+  speech bubbles, the leads table, day and night, paper planes and rockets, sessions started elsewhere,
+  and approving from the office.
   Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel Office: Open Settings*)
   opens the full list.
 - **Office layout.** The **Layout** button in the toolbar (or *Pixel Office: Change Office Layout*)
@@ -140,7 +141,19 @@ needs your approval, and heads back to the lounge when it's done.
   (default: the workspace name). Click the sign, or run **Pixel Office: Rename Office**, to change it;
   it is saved in the workspace settings as `pixelOffice.officeName`.
 - **Context meter** in each chip and tooltip (tokens used vs. context window).
-- **Click a character** (or its chip) to jump to its terminal. **×** on a chip closes that agent.
+- **Talk to your agents.** Click a lead (or a teammate working for it) to open its card:
+  - **Open terminal / Open chat** jumps to where the session runs: its Pixel Office terminal, or its
+    Claude Code chat tab (reopened if you closed the tab).
+  - **Message** sends a prompt. A terminal agent gets it at once and says "You: …" in a blue bubble.
+    A chat-tab agent opens its chat with the message filled in: press Enter there to send it.
+    While it waits for an answer, answer that first.
+  - **■ Stop** interrupts a busy agent (Esc in its terminal). For a chat tab it opens the chat: press Esc there.
+  - **Approve from the office** (opt-in, see below): when an agent asks to use a tool, the card shows
+    the request (e.g. `Bash: npm test -- --coverage`) with **Allow**, **Deny**, **Deny & stop** (ends its
+    turn) and **Answer in the chat instead**, plus a countdown.
+
+  Sessions running in a terminal outside VS Code can be watched but not messaged or stopped.
+- **Click a chip** to jump straight to its terminal or chat. **×** on a chip closes that agent.
 - **External sessions**: Claude Code sessions for the open workspace that were started elsewhere
   (another terminal, the Claude Code extension) show up too, named after their AI-generated title.
 - **Status bar** item with agent count and how many need you; optional chime.
@@ -172,11 +185,24 @@ a tool call with no result for `pixelOffice.permissionTimeoutSeconds` (default 7
 For exact status, click **Precise status** in the toolbar (or run **Pixel Office: Install Claude Code Hooks**).
 This copies a small Node script to `~/.pixel-office/hook.js` and registers it in `~/.claude/settings.json`
 for `UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest`, `SessionStart` and `SessionEnd`. A backup of
-your settings is saved as `settings.json.pixel-office-backup`. The script only appends a status line to
-`~/.pixel-office/events.jsonl` and always exits 0, so it never blocks or changes what Claude does.
+your settings is saved as `settings.json.pixel-office-backup`. The script appends a status line to
+`~/.pixel-office/events.jsonl` and exits 0 straight away, so it doesn't change what Claude does.
 Hooks also let an agent follow its terminal across `/clear`, and send a lead home the moment its session ends.
-If you installed hooks before 0.11, click **Precise status** again to add `SessionEnd`. Remove them with
-**Pixel Office: Remove Claude Code Hooks**. Hooks need `node` on your PATH.
+If you installed hooks before 0.13, click **Precise status** again: the button reappears whenever the
+installed hooks are out of date. Remove them with **Pixel Office: Remove Claude Code Hooks**.
+Hooks need `node` on your PATH.
+
+#### Approve from the office
+
+Turn on **Approve from the office** in ⚙ (`pixelOffice.approveFromOffice`, off by default; it needs the
+hooks above). Then, while the Pixel Office panel is **visible**, a permission request waits for your
+answer in the office for up to `pixelOffice.approvalWaitSeconds` (default 30 s) before Claude Code
+shows its usual dialog. Your answer goes back through a file in `~/.pixel-office/decisions/`.
+
+The trade-off: Claude Code waits for hooks before it shows its own dialog, so during that time you can
+only answer from the office. Click **Answer in the chat instead** to stop waiting at once. When the
+panel is hidden or closed, or VS Code is not running, the hook doesn't wait at all (the office reports
+that it is visible every few seconds; a report older than 12 s counts as gone).
 
 ## Settings
 
@@ -201,6 +227,8 @@ If you installed hooks before 0.11, click **Precise status** again to add `Sessi
 | `pixelOffice.leadTable` | `true` | Seat session leads together at their own table |
 | `pixelOffice.dayNight` | `true` | Sky and lights follow your clock; off = always daytime |
 | `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes |
+| `pixelOffice.approveFromOffice` | `false` | Answer permission requests in the office while it's visible (needs hooks) |
+| `pixelOffice.approvalWaitSeconds` | `30` | How long a request waits for you in the office (5–110 s) before Claude Code asks |
 | `pixelOffice.contextWindow` | `0` | Context window for the meter; `0` = auto (200k / 1M) |
 
 ## Build & install

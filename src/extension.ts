@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 import { AgentManager, PALETTE_COUNT } from './agentManager';
 import { agentLabel, assignDepartments, Department, listAgentDefs } from './agents';
-import { hooksInstalled, installHooks, uninstallHooks } from './hooks';
+import { cleanOldDecisions, hooksInstalled, installHooks, uninstallHooks, writeOfficePresence } from './hooks';
 import { AgentView } from './types';
 
 const VIEW_ID = 'pixelOffice.view';
@@ -41,6 +41,7 @@ const FEATURES: Record<string, boolean> = {
   dayNight: true,
   effects: true,
   showExternalSessions: true,
+  approveFromOffice: false,
 };
 
 function officeFeatures(): Record<string, boolean> {
@@ -179,6 +180,15 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     // Agent files come and go: re-read the roster now and then (listAgentDefs caches for 10 s).
     const timer = setInterval(() => this.postRoster(), 10_000);
     context.subscriptions.push({ dispose: () => clearInterval(timer) });
+    // Approve from the office: tell the permission hook whether this office can take answers right now.
+    cleanOldDecisions();
+    const presence = setInterval(() => this.updatePresence(), 4_000);
+    context.subscriptions.push({
+      dispose: () => {
+        clearInterval(presence);
+        writeOfficePresence(false, 0);
+      },
+    });
   }
 
   /** The layout is fixed when the page loads: reload the page to switch. Characters are placed again at once. */
@@ -198,6 +208,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     view.webview.html = this.html(view.webview, media);
     this.updateTitle();
     view.webview.onDidReceiveMessage((m) => this.onMessage(m));
+    view.onDidChangeVisibility(() => this.updatePresence());
     view.onDidDispose(() => {
       this.view = undefined;
       this.ready = false;
@@ -227,6 +238,13 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: 'roster', agents, departments });
   }
 
+  /** On only while the office is visible, the switch is on and the hooks are in place. */
+  private updatePresence(): void {
+    const config = vscode.workspace.getConfiguration('pixelOffice');
+    const on = !!this.view?.visible && config.get<boolean>('approveFromOffice', false) && hooksInstalled();
+    writeOfficePresence(on, Math.max(5, Math.min(110, config.get<number>('approvalWaitSeconds', 30))));
+  }
+
   private updateTitle(): void {
     if (this.view) this.view.title = officeName();
   }
@@ -239,7 +257,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       folders: (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, path: f.uri.fsPath })),
       features: officeFeatures(),
       orientation: officeOrientation(),
-      hooks: hooksInstalled(),
+      hooks: hooksInstalled(this.context.extensionUri),
       palettes: PALETTE_COUNT,
     });
   }
@@ -289,11 +307,35 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       case 'focus':
         this.manager.focus(String(m.id));
         break;
+      case 'sendPrompt':
+        this.post({ type: 'notice', id: String(m.id), text: this.manager.sendPrompt(String(m.id), String(m.text ?? '')) });
+        break;
+      case 'stop':
+        this.post({ type: 'notice', id: String(m.id), text: this.manager.stop(String(m.id)) });
+        break;
+      case 'decide': {
+        const decision = ['allow', 'deny', 'stop', 'ask'].includes(m.decision) ? m.decision : 'ask';
+        this.post({ type: 'notice', id: String(m.id), text: this.manager.decide(String(m.id), String(m.requestId), decision) });
+        break;
+      }
       case 'close':
         await this.manager.close(String(m.id));
         break;
       case 'setFeature':
         await setOfficeFeature(String(m.key), !!m.on);
+        if (m.key === 'approveFromOffice') {
+          this.updatePresence();
+          if (m.on && !hooksInstalled(this.context.extensionUri)) {
+            const pick = await vscode.window.showInformationMessage(
+              'Approving from the office needs the Pixel Office hooks (Precise status), up to date.',
+              'Install hooks',
+            );
+            if (pick) {
+              await installHooks(this.context.extensionUri);
+              this.postInit();
+            }
+          }
+        }
         break;
       case 'setSound':
         await vscode.workspace
@@ -360,6 +402,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
 </div>
 <div id="layoutMenu" role="menu" hidden></div>
 <div id="settingsMenu" role="menu" hidden></div>
+<div id="agentCard" role="dialog" aria-label="Agent actions" hidden></div>
 <div id="launcher" hidden>
   <form id="launchForm" class="dialog">
     <h2>New agent</h2>

@@ -75,6 +75,20 @@ export interface AgentView extends ActivityView {
   model?: string;
   /** The latest test run seen in a shell command. */
   test?: TestRun;
+  /** How to reach it: its Pixel Office terminal, its Claude Code chat tab, or neither (another terminal). */
+  channel: 'terminal' | 'chat' | 'none';
+  /** A permission request waiting for an answer from the office. */
+  approval?: PendingApproval;
+}
+
+export interface PendingApproval {
+  /** Request id the hook waits on. */
+  id: string;
+  tool: string;
+  /** The command, file or URL, when known. */
+  detail?: string;
+  /** epoch ms the hook stops waiting */
+  until: number;
 }
 
 export interface TestRun {
@@ -96,5 +110,10 @@ export interface HookEvent {
   src?: string;
   /** SessionEnd reason: clear, logout, prompt_input_exit, other… */
   r?: string;
+  /** PermissionRequest: what the tool wants to do (command, file, URL). */
+  d?: string;
+  /** PermissionRequest waiting for an answer from the office: request id and seconds it waits. */
+  q?: string;
+  w?: number;
   a?: string;
 }

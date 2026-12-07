@@ -3,11 +3,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { agentLabel, isSafeAgentName, listAgentDefs } from './agents';
-import { HookEventReader } from './hooks';
+import { HookEventReader, OfficeDecision, writeDecision } from './hooks';
 import { findProjectDirs, locateSessionFile, mtimeMs } from './paths';
 import { short, tabMatchesTitle } from './toolInfo';
 import { SessionTracker } from './transcript';
-import { AgentView, HookEvent } from './types';
+import { AgentView, HookEvent, PendingApproval } from './types';
 
 export const PALETTE_COUNT = 8;
 const STATE_KEY = 'pixelOffice.agents';
@@ -35,6 +35,8 @@ interface Agent {
   terminal?: vscode.Terminal;
   createdAt: number;
   tracker: SessionTracker;
+  /** A permission request waiting for an answer from the office. */
+  approval?: PendingApproval;
 }
 
 interface SavedAgent {
@@ -64,6 +66,18 @@ function hash(s: string): number {
 
 function cfg() {
   return vscode.workspace.getConfiguration('pixelOffice');
+}
+
+/** Open (or reveal) a session in the Claude Code extension's chat, optionally with a message ready to send. */
+function openClaudeChat(sessionId: string, prompt?: string): Thenable<boolean> {
+  const query = 'session=' + encodeURIComponent(sessionId) + (prompt ? '&prompt=' + encodeURIComponent(prompt) : '');
+  return vscode.env.openExternal(vscode.Uri.from({ scheme: vscode.env.uriScheme, authority: 'anthropic.claude-code', path: '/open', query }));
+}
+
+/** How the user can reach an agent: its terminal, its chat tab, or not at all from here. */
+function channelOf(a: { terminal?: vscode.Terminal; external: boolean; tracker: SessionTracker }): 'terminal' | 'chat' | 'none' {
+  if (a.terminal) return 'terminal';
+  return a.external && a.tracker.entrypoint === 'claude-vscode' ? 'chat' : 'none';
 }
 
 export class AgentManager implements vscode.Disposable {
@@ -143,15 +157,68 @@ export class AgentManager implements vscode.Disposable {
     this.refresh(true);
   }
 
+  /** Open where the agent runs: its terminal, or its Claude Code chat tab. */
   focus(id: string): void {
     const a = this.agents.get(id);
-    if (a?.terminal) {
-      a.terminal.show(false);
-    } else if (a) {
+    if (!a) return;
+    const channel = channelOf(a);
+    if (channel === 'terminal') a.terminal!.show(false);
+    else if (channel === 'chat') void openClaudeChat(a.sessionId);
+    else {
       vscode.window.showInformationMessage(
-        `"${this.displayName(a)}" was started outside Pixel Office, so there is no terminal to open.`,
+        `"${this.displayName(a)}" runs in a terminal outside Pixel Office, so it can't be opened from here.`,
       );
     }
+  }
+
+  /**
+   * Send a message. A Pixel Office terminal gets it typed in and submitted (Claude Code queues it while
+   * busy). A chat tab is opened with the message ready to send. Returns a note for the office to show.
+   */
+  sendPrompt(id: string, text: string): string {
+    const a = this.agents.get(id);
+    const msg = text.replace(/s+/g, ' ').trim().slice(0, 4000);
+    if (!a || !msg) return '';
+    const channel = channelOf(a);
+    if (channel === 'terminal') {
+      const status = this.views.find((v) => v.id === id)?.status;
+      // Keystrokes would answer the open dialog (a stray "n" picks "No"): answer it first.
+      if (status === 'permission' || status === 'question') return 'It is waiting for your answer. Answer it first.';
+      a.terminal!.sendText(msg, true);
+      return 'Sent';
+    }
+    if (channel === 'chat') {
+      void openClaudeChat(a.sessionId, msg);
+      return 'Opened its chat with your message: press Enter there to send';
+    }
+    return "Can't send: it runs in a terminal outside Pixel Office";
+  }
+
+  /** Interrupt the current turn: Esc in its terminal. A chat tab has no command for it: open the tab. */
+  stop(id: string): string {
+    const a = this.agents.get(id);
+    if (!a) return '';
+    const channel = channelOf(a);
+    if (channel === 'terminal') {
+      a.terminal!.sendText('', false);
+      return 'Stopped';
+    }
+    if (channel === 'chat') {
+      void openClaudeChat(a.sessionId);
+      return 'Opened its chat: press Esc there to stop it';
+    }
+    return "Can't stop it from here: it runs in a terminal outside Pixel Office";
+  }
+
+  /** Answer a permission request that is waiting for the office. */
+  decide(id: string, requestId: string, decision: OfficeDecision): string {
+    const a = this.agents.get(id);
+    if (!a?.approval || a.approval.id !== requestId) return 'That request is no longer waiting';
+    const late = Date.now() > a.approval.until;
+    a.approval = undefined;
+    this.refresh(true);
+    if (late) return 'Too late: it is asking in the chat now';
+    return writeDecision(requestId, decision) ? '' : 'Could not pass on the answer';
   }
 
   async close(id: string): Promise<void> {
@@ -243,7 +310,15 @@ export class AgentManager implements vscode.Disposable {
       this.reassign(agent, ev.s);
     }
     if (!agent && ev.s) agent = [...this.agents.values()].find((a) => a.sessionId === ev.s);
-    if (agent && agent.sessionId === ev.s) agent.tracker.applyHook(ev);
+    if (agent && agent.sessionId === ev.s) {
+      agent.tracker.applyHook(ev);
+      // A request the hook holds for the office; anything else that happens in the session ends it.
+      if (ev.e === 'PermissionRequest' && ev.q && ev.w) {
+        agent.approval = { id: ev.q, tool: ev.tool || 'a tool', ...(ev.d ? { detail: ev.d } : {}), until: ev.t + ev.w * 1000 };
+      } else if (ev.e !== 'Notification') {
+        agent.approval = undefined;
+      }
+    }
   }
 
   private reassign(agent: Agent, sessionId: string): void {
@@ -370,6 +445,8 @@ export class AgentManager implements vscode.Disposable {
           mcp: [...t.mcp.values()].sort((x, y) => y.last - x.last),
           ...(t.model || t.requestedModel ? { model: t.model || t.requestedModel } : {}),
           ...(t.test ? { test: t.test } : {}),
+          channel: channelOf(a),
+          ...(a.approval && a.approval.until > now ? { approval: a.approval } : {}),
           ...t.activityView(now, delay),
         };
       });

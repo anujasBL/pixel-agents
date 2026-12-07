@@ -1,4 +1,5 @@
 import { execFile } from 'child_process';
+import { randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -9,6 +10,10 @@ import { HookEvent } from './types';
 export const HOOK_DIR = path.join(os.homedir(), '.pixel-office');
 export const EVENTS_FILE = path.join(HOOK_DIR, 'events.jsonl');
 const HOOK_SCRIPT = path.join(HOOK_DIR, 'hook.js');
+const OFFICE_FILE = path.join(HOOK_DIR, 'office.json');
+const DECISIONS_DIR = path.join(HOOK_DIR, 'decisions');
+/** The permission hook may wait for an answer from the office: Claude Code must give it this long. */
+const PERMISSION_HOOK_TIMEOUT = 120;
 const MARKER = '.pixel-office';
 const MAX_EVENTS_BYTES = 1024 * 1024;
 
@@ -61,12 +66,82 @@ function isOurs(group: any): boolean {
   return Array.isArray(group?.hooks) && group.hooks.some((h: any) => typeof h?.command === 'string' && h.command.includes(MARKER));
 }
 
-export function hooksInstalled(): boolean {
+/**
+ * Our hooks are registered for every event, the permission hook may wait long enough, and the installed
+ * script is this version's (an older install shows the Precise status button again, to update it).
+ */
+export function hooksInstalled(extensionUri?: vscode.Uri): boolean {
   try {
     const s = readSettings(settingsFile());
-    return HOOK_EVENTS.every(({ event }) => Array.isArray(s.hooks?.[event]) && s.hooks[event].some(isOurs));
+    const registered = HOOK_EVENTS.every(({ event }) => Array.isArray(s.hooks?.[event]) && s.hooks[event].some(isOurs));
+    if (!registered) return false;
+    const perm = s.hooks.PermissionRequest.find(isOurs);
+    if (!perm.hooks.some((h: any) => Number(h?.timeout) >= PERMISSION_HOOK_TIMEOUT)) return false;
+    if (extensionUri) {
+      const bundled = fs.readFileSync(vscode.Uri.joinPath(extensionUri, 'resources', 'hook.js').fsPath, 'utf8');
+      if (fs.readFileSync(HOOK_SCRIPT, 'utf8') !== bundled) return false;
+    }
+    return true;
   } catch {
     return false;
+  }
+}
+
+// ---------------------------------------------------------------- approve from the office
+
+const windowId = randomBytes(6).toString('hex');
+
+/**
+ * Tell the hook whether this window's office can take permission answers right now. While on, it is
+ * refreshed every few seconds; the hook ignores it once it is stale, so a closed window stops counting.
+ * Off is written only by the window that last turned it on, so other windows don't fight over it.
+ */
+export function writeOfficePresence(approve: boolean, waitSeconds: number): void {
+  try {
+    if (!approve) {
+      const cur = JSON.parse(fs.readFileSync(OFFICE_FILE, 'utf8'));
+      if (cur.owner !== windowId || !cur.approve) return;
+    }
+    fs.mkdirSync(HOOK_DIR, { recursive: true });
+    fs.writeFileSync(OFFICE_FILE, JSON.stringify({ approve, waitSeconds, aliveAt: Date.now(), owner: windowId }));
+  } catch {
+    // no file yet and nothing to turn off, or the folder is not writable
+  }
+}
+
+export type OfficeDecision = 'allow' | 'deny' | 'stop' | 'ask';
+
+/** Answer a waiting permission request (the hook polls for this file). */
+export function writeDecision(requestId: string, decision: OfficeDecision): boolean {
+  if (!/^[a-f0-9]{16}$/.test(requestId)) return false;
+  const body =
+    decision === 'allow'
+      ? { behavior: 'allow' }
+      : decision === 'deny'
+        ? { behavior: 'deny', message: 'Denied from Pixel Office.' }
+        : decision === 'stop'
+          ? { behavior: 'deny', message: 'Denied from Pixel Office. Stop and wait for the user.', interrupt: true }
+          : { behavior: 'ask' };
+  try {
+    fs.mkdirSync(DECISIONS_DIR, { recursive: true });
+    const tmp = path.join(DECISIONS_DIR, requestId + '.tmp');
+    fs.writeFileSync(tmp, JSON.stringify(body));
+    fs.renameSync(tmp, path.join(DECISIONS_DIR, requestId + '.json')); // never read half-written
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Answers nobody picked up (the hook had already given up) are removed after a while. */
+export function cleanOldDecisions(): void {
+  try {
+    for (const f of fs.readdirSync(DECISIONS_DIR)) {
+      const p = path.join(DECISIONS_DIR, f);
+      if (Date.now() - fs.statSync(p).mtimeMs > 5 * 60_000) fs.unlinkSync(p);
+    }
+  } catch {
+    // no folder yet
   }
 }
 
@@ -85,7 +160,7 @@ export async function installHooks(extensionUri: vscode.Uri): Promise<void> {
       detail:
         `Adds entries for ${HOOK_EVENTS.map((h) => h.event).join(', ')} to ${file} ` +
         `(a backup is saved next to it). Each hook runs a tiny Node script that appends a status line to ${EVENTS_FILE}. ` +
-        'It never blocks or changes what Claude does. Restart running Claude sessions to pick them up.',
+        'It never changes what Claude does, unless you turn on "Approve from the office": then a permission request waits a few seconds for your answer in the office while it is visible. Restart running Claude sessions to pick them up.',
     },
     'Install',
   );
@@ -111,7 +186,8 @@ export async function installHooks(extensionUri: vscode.Uri): Promise<void> {
   settings.hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {};
   for (const { event, matcher } of HOOK_EVENTS) {
     const groups: any[] = Array.isArray(settings.hooks[event]) ? settings.hooks[event].filter((g: any) => !isOurs(g)) : [];
-    const group: any = { hooks: [{ type: 'command', command, timeout: 5 }] };
+    const timeout = event === 'PermissionRequest' ? PERMISSION_HOOK_TIMEOUT : 5;
+    const group: any = { hooks: [{ type: 'command', command, timeout }] };
     if (matcher) group.matcher = matcher;
     groups.push(group);
     settings.hooks[event] = groups;
