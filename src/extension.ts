@@ -351,6 +351,9 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       case 'setLayout':
         await setOfficeLayout(String(m.layout));
         break;
+      case 'reload': // the pane's shape calls for wider or narrower rooms
+        this.rerender();
+        break;
       case 'setOrientation':
         await setOfficeOrientation(String(m.orientation));
         break;

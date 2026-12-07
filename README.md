@@ -118,6 +118,9 @@ needs your approval, and heads back to the lounge when it's done.
   two rooms: **Wide** (office and lounge side by side) or **Stacked** (office on top, lounge underneath),
   which suits a tall pane beside the Claude Code chat. **Auto** (default, marked "A") picks whichever shows
   the office bigger for the pane's shape, and changes as you resize. Saved in `pixelOffice.orientation`.
+  Either way, the rooms widen to fill the pane (up to 12 extra columns each): the department columns spread
+  apart and the lounge's furniture groups move apart, so there are no empty bars at the sides. When a resize
+  settles on a clearly different shape, the office reloads with the new width and everyone is placed again.
 - **Custom agents.** The launcher lists the agents in the folder's `.claude/agents` and your
   `~/.claude/agents`. Pick one to start `claude --agent <name>`; the character is named after it.
   A session started without `--agent` (a plain chat, or one from the Claude Code extension) is

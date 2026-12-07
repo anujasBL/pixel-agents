@@ -11,21 +11,61 @@
   // ------------------------------------------------------------------ world layout
 
   const T = 16;
-  const COLS = 45; // office 0..21, partition 22, lounge 23..44: both rooms 22 columns wide
   const DESK_ROWS = 3; // desks per department column
   /** Leads table: session leads sit together at a long table below the department desks. */
   const LEAD_TABLE = document.body.dataset.leadTable !== 'off';
   const LEAD_ROWS = LEAD_TABLE ? 3 : 0; // seats, table, aisle in front
   // wall (3) + a seat/desk/aisle triple per desk row + the leads table + a bottom aisle
   const ROWS = 4 + 3 * DESK_ROWS + LEAD_ROWS;
+  const STRIP_GAP = 6; // between the rooms when stacked
+
+  /**
+   * Room widths follow the pane's shape. At their narrowest both rooms are 22 columns wide (office 0..21,
+   * partition 22, lounge 23..44). When the pane is wider than that picture, each room gets extra columns:
+   * the department columns spread apart and the lounge's furniture groups move apart, so the office fills
+   * the pane instead of leaving bars at the sides. The width is fixed when the page loads; a resize that
+   * calls for a different width reloads the page (see checkRoomPlan).
+   */
+  const BASE_COLS = 45;
+  const BASE_PART = 22;
+  const MAX_EXTRA = 12; // per room
+  function roomPlan(w, h, orient) {
+    if (!(w > 0 && h > 0)) return { view: 'wide', ox: 0, lx: 0 };
+    const stackedH = 2 * ROWS * T + STRIP_GAP;
+    const wideFit = Math.min(w / (BASE_COLS * T), h / (ROWS * T));
+    const stackFit = Math.min(w / ((BASE_PART + 1) * T), h / stackedH);
+    // Auto: stack the rooms when that shows the office clearly bigger (a tall, narrow pane).
+    const view = orient === 'wide' || orient === 'stacked' ? orient : stackFit > wideFit * 1.15 ? 'stacked' : 'wide';
+    const clamp = (v, max) => Math.max(0, Math.min(max, v));
+    if (view === 'stacked') {
+      const e = clamp(Math.floor(((w / h) * stackedH) / T) - (BASE_PART + 1), MAX_EXTRA);
+      return { view, ox: e, lx: e };
+    }
+    const e = clamp(Math.floor((w / h) * ROWS) - BASE_COLS, 2 * MAX_EXTRA);
+    return { view, ox: Math.floor(e / 2), lx: e - Math.floor(e / 2) };
+  }
+  const stageEl = document.getElementById('stage');
+  const PLAN = roomPlan(stageEl ? stageEl.clientWidth : 0, stageEl ? stageEl.clientHeight : 0, document.body.dataset.orientation);
+  const OX = PLAN.ox; // extra office columns
+  const LX = PLAN.lx; // extra lounge columns
+
+  const COLS = BASE_COLS + OX + LX;
   const WORLD_W = COLS * T;
   const WORLD_H = ROWS * T;
   const WALL_H = 3 * T;
 
-  const PART_X = 22; // partition column: office 0..21 (22 cols) and lounge 23..40 (18 cols), 55 : 45
+  const PART_X = BASE_PART + OX; // partition column between the office and the lounge
+  /** Office things centred in the room (leads table, outbox, sign) move by half the extra width. */
+  const MID = Math.floor(OX / 2);
+  /** Lounge furniture groups, left to right, and how far each moves right in a wider lounge. */
+  const SH_L = OX; // sofas, kitchen, water cooler
+  const SH_BAR = OX + Math.round(LX * 0.25); // door and coffee bar
+  const SH_GAME = OX + Math.round(LX * 0.5); // TV and bean bags
+  const SH_POOL = OX + Math.round(LX * 0.7); // pool table
+  const SH_R = OX + LX; // vending machine and arcades against the right wall
   const DOORWAY_ROWS = [6, 7];
-  const DOOR_TILE = [29, 3];
-  const DOOR_POS = { x: 29 * T + 8, y: 50 };
+  const DOOR_TILE = [29 + SH_BAR, 3];
+  const DOOR_POS = { x: (29 + SH_BAR) * T + 8, y: 50 };
   /** Exit in the office's left wall: a lead whose session was closed waves goodbye and leaves this way. */
   const EXIT_ROWS = [6, 7];
   const EXIT_TILE = [0, 6];
@@ -36,7 +76,11 @@
   const LAYOUT = LAYOUT_IDS.includes(document.body.dataset.layout) ? document.body.dataset.layout : 'teamTables';
   const DESKY = LAYOUT === 'desks' || LAYOUT === 'cubicles'; // one desk per person (same seats either way)
   const DESK_COLS = 5; // one department per column
-  const colX = (c) => (1 + c * 4) * T; // left edge of a column's furniture
+  /** Department columns: 4 tiles apart, more in a wider office, centred in the room. */
+  const PITCH = 4 + Math.floor(OX / DESK_COLS);
+  const MARGIN = 1 + Math.floor((OX - (PITCH - 4) * DESK_COLS) / 2);
+  const colTile = (c) => MARGIN + c * PITCH;
+  const colX = (c) => colTile(c) * T; // left edge of a column's furniture
 
   /**
    * Seats in the office. Each has a column, a rank (the order seats fill within a column), the way its
@@ -48,7 +92,7 @@
   if (DESKY) {
     for (let r = 0; r < DESK_ROWS; r++) {
       for (let c = 0; c < DESK_COLS; c++) {
-        const sx = 1 + c * 4;
+        const sx = colTile(c);
         const sy = 3 + r * 3;
         const deskX = sx * T;
         const deskTopY = (sy + 1) * T - 4;
@@ -75,7 +119,7 @@
     // you, two in front with their backs to you. Seats fill front-facing first, top table first.
     const TABLE_ROWS = LAYOUT === 'bullpen' ? [4, 7, 10] : [4, 9];
     for (let c = 0; c < DESK_COLS; c++) {
-      const sx = 1 + c * 4;
+      const sx = colTile(c);
       const pods = TABLE_ROWS.map((tr) => {
         const pod = { col: c, tr, x: sx * T - 6, top: tr * T - 6, seats: [], blocks: [[sx, tr], [sx + 1, tr]] };
         PODS.push(pod);
@@ -116,7 +160,7 @@
    * the middle out. They come after the department seats, so remembered seat numbers stay valid.
    */
   const LEAD = LEAD_TABLE
-    ? { seatRow: 3 + 3 * DESK_ROWS, tableRow: 4 + 3 * DESK_ROWS, x: 2 * T, w: 17 * T, cols: [9, 11, 7, 13, 5, 15, 3, 17] }
+    ? { seatRow: 3 + 3 * DESK_ROWS, tableRow: 4 + 3 * DESK_ROWS, x: (2 + MID) * T, w: 17 * T, cols: [9, 11, 7, 13, 5, 15, 3, 17].map((c) => c + MID) }
     : null;
   const LEAD_SEATS = [];
   if (LEAD) {
@@ -135,7 +179,7 @@
         clipY: LEAD.top + 2,
         helperSpot: [c + 1, LEAD.seatRow],
         // name tags: on the table top, every other one below the table (the plate on its front stays clear)
-        label: { x, y: ((c - 3) / 2) % 2 === 1 ? LEAD.top + 23 : LEAD.top + 6, anchor: 'lead' },
+        label: { x, y: ((c - MID - 3) / 2) % 2 === 1 ? LEAD.top + 23 : LEAD.top + 6, anchor: 'lead' },
         hit: { x0: x - 8, x1: x + 8, y0: LEAD.top - 18, y1: LEAD.top + 8 },
         blocks: [],
       };
@@ -145,56 +189,56 @@
   }
 
   // Lounge furniture (world px). Sofas sit around a coffee table, a kitchen runs along the bottom.
-  const SOFA_TOP = { x: 25 * T, y: 5 * T - 22 }; // faces the viewer
-  const SOFA_BOTTOM = { x: 25 * T, y: 9 * T - 20 }; // faces away
-  const ARM_LEFT = { x: 24 * T, y: 6 * T - 6 }; // faces right
-  const ARM_RIGHT = { x: 28 * T, y: 6 * T - 6 }; // faces left
-  const TABLE = { x: 25 * T, y: 6 * T + 1 };
-  const KITCHEN = { x: 28 * T, y: ROWS * T - 34 };
-  const COOLER = { x: 23 * T + 2, y: ROWS * T - 30 };
+  const SOFA_TOP = { x: (25 + SH_L) * T, y: 5 * T - 22 }; // faces the viewer
+  const SOFA_BOTTOM = { x: (25 + SH_L) * T, y: 9 * T - 20 }; // faces away
+  const ARM_LEFT = { x: (24 + SH_L) * T, y: 6 * T - 6 }; // faces right
+  const ARM_RIGHT = { x: (28 + SH_L) * T, y: 6 * T - 6 }; // faces left
+  const TABLE = { x: (25 + SH_L) * T, y: 6 * T + 1 };
+  const KITCHEN = { x: (28 + SH_L) * T, y: ROWS * T - 34 };
+  const COOLER = { x: (23 + SH_L) * T + 2, y: ROWS * T - 30 };
 
   // Games & snacks (right half of the lounge).
-  const COFFEE_BAR = { x: 30 * T + 2, y: 4 * T - 30, tiles: [[30, 3], [31, 3], [32, 3]] };
-  const TV_POS = { x: 35 * T + 2, y: 12 };
-  const TV_STAND = { x: 35 * T, y: 4 * T - 14, tiles: [[35, 3], [36, 3], [37, 3]] };
-  const VENDING = { x: 40 * T + 2, y: 4 * T - 40, tiles: [[40, 3], [41, 3]] };
+  const COFFEE_BAR = { x: (30 + SH_BAR) * T + 2, y: 4 * T - 30, tiles: [30, 31, 32].map((x) => [x + SH_BAR, 3]) };
+  const TV_POS = { x: (35 + SH_GAME) * T + 2, y: 12 };
+  const TV_STAND = { x: (35 + SH_GAME) * T, y: 4 * T - 14, tiles: [35, 36, 37].map((x) => [x + SH_GAME, 3]) };
+  const VENDING = { x: (40 + SH_R) * T + 2, y: 4 * T - 40, tiles: [40, 41].map((x) => [x + SH_R, 3]) };
   const ARCADES = [
-    { x: 42 * T, y: 4 * T - 34, tile: [42, 3], color: '#e5584f' },
-    { x: 43 * T + 1, y: 4 * T - 34, tile: [43, 3], color: '#36b979' },
+    { x: (42 + SH_R) * T, y: 4 * T - 34, tile: [42 + SH_R, 3], color: '#e5584f' },
+    { x: (43 + SH_R) * T + 1, y: 4 * T - 34, tile: [43 + SH_R, 3], color: '#36b979' },
   ];
-  const POOL = { x: 38 * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[38, 7], [39, 7], [40, 7], [38, 8], [39, 8], [40, 8]] };
+  const POOL = { x: (38 + SH_POOL) * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[38, 7], [39, 7], [40, 7], [38, 8], [39, 8], [40, 8]].map(([x, y]) => [x + SH_POOL, y]) };
 
   /** Places in the lounge. Seats are preferred over standing spots. */
   const LOUNGE = [
-    ...[0, 1, 2].map((i) => ({ approach: [25 + i, 5], pos: { x: (25 + i) * T + 8, y: SOFA_TOP.y + 22 }, pose: 'sofa', dir: 'down', sortY: SOFA_TOP.y + 22.5, seat: true })),
-    ...[0, 1, 2].map((i) => ({ approach: [25 + i, 7], pos: { x: (25 + i) * T + 8, y: SOFA_BOTTOM.y + 12 }, pose: 'sofa', dir: 'up', sortY: SOFA_BOTTOM.y + 12, seat: true })),
-    { approach: [24, 5], pos: { x: 24 * T + 8, y: ARM_LEFT.y + 19 }, pose: 'sit', dir: 'right', sortY: ARM_LEFT.y + 19, seat: true },
-    { approach: [28, 5], pos: { x: 28 * T + 8, y: ARM_RIGHT.y + 19 }, pose: 'sit', dir: 'left', sortY: ARM_RIGHT.y + 19, seat: true },
+    ...[0, 1, 2].map((i) => ({ approach: [25 + SH_L + i, 5], pos: { x: (25 + SH_L + i) * T + 8, y: SOFA_TOP.y + 22 }, pose: 'sofa', dir: 'down', sortY: SOFA_TOP.y + 22.5, seat: true })),
+    ...[0, 1, 2].map((i) => ({ approach: [25 + SH_L + i, 7], pos: { x: (25 + SH_L + i) * T + 8, y: SOFA_BOTTOM.y + 12 }, pose: 'sofa', dir: 'up', sortY: SOFA_BOTTOM.y + 12, seat: true })),
+    { approach: [24 + SH_L, 5], pos: { x: (24 + SH_L) * T + 8, y: ARM_LEFT.y + 19 }, pose: 'sit', dir: 'right', sortY: ARM_LEFT.y + 19, seat: true },
+    { approach: [28 + SH_L, 5], pos: { x: (28 + SH_L) * T + 8, y: ARM_RIGHT.y + 19 }, pose: 'sit', dir: 'left', sortY: ARM_RIGHT.y + 19, seat: true },
   ];
 
   /** Activity spots: idle agents wander over now and then. They are never used as plain resting places. */
   const ACTIVITY_SPOTS = [
-    { act: 'coffee', approach: [30, 4], dir: 'up', machine: 'bar' },
-    { act: 'coffee', approach: [31, 4], dir: 'up', machine: 'bar' },
-    { act: 'coffee', approach: [28, ROWS - 2], dir: 'down', machine: 'kitchen' },
-    { act: 'game', approach: [35, 5], pos: { x: 35 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#7b5ea7' },
-    { act: 'game', approach: [37, 5], pos: { x: 37 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#3f8fb0' },
-    { act: 'pool', approach: [37, 7], dir: 'right' },
-    { act: 'pool', approach: [41, 8], dir: 'left' },
-    { act: 'pool', approach: [39, 9], dir: 'up' },
-    { act: 'snack', approach: [40, 4], dir: 'up' },
-    { act: 'arcade', approach: [42, 4], dir: 'up', cabinet: 0 },
-    { act: 'arcade', approach: [43, 4], dir: 'up', cabinet: 1 },
+    { act: 'coffee', approach: [30 + SH_BAR, 4], dir: 'up', machine: 'bar' },
+    { act: 'coffee', approach: [31 + SH_BAR, 4], dir: 'up', machine: 'bar' },
+    { act: 'coffee', approach: [28 + SH_L, ROWS - 2], dir: 'down', machine: 'kitchen' },
+    { act: 'game', approach: [35 + SH_GAME, 5], pos: { x: (35 + SH_GAME) * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#7b5ea7' },
+    { act: 'game', approach: [37 + SH_GAME, 5], pos: { x: (37 + SH_GAME) * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#3f8fb0' },
+    { act: 'pool', approach: [37 + SH_POOL, 7], dir: 'right' },
+    { act: 'pool', approach: [41 + SH_POOL, 8], dir: 'left' },
+    { act: 'pool', approach: [39 + SH_POOL, 9], dir: 'up' },
+    { act: 'snack', approach: [40 + SH_R, 4], dir: 'up' },
+    { act: 'arcade', approach: [42 + SH_R, 4], dir: 'up', cabinet: 0 },
+    { act: 'arcade', approach: [43 + SH_R, 4], dir: 'up', cabinet: 1 },
   ];
   for (const a of ACTIVITY_SPOTS) LOUNGE.push(a);
   const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000] };
 
   /** Office nameplate on the back wall, between the whiteboard and the clock. */
-  const SIGN = { x: 116, y: 7, w: S.SIGN_W, h: S.SIGN_H };
+  const SIGN = { x: 116 + MID * T, y: 7, w: S.SIGN_W, h: S.SIGN_H };
   let officeName = '';
 
   /** Shared MCP server rack in the office, against the partition. */
-  const RACK = { tiles: [[21, 9], [21, 10]], x: 21 * T + 1, y: 11 * T - 32, w: 14, h: 32 };
+  const RACK = { tiles: [[PART_X - 1, 9], [PART_X - 1, 10]], x: (PART_X - 1) * T + 1, y: 11 * T - 32, w: 14, h: 32 };
 
   /**
    * Shared office equipment. An agent walks to the approach tile, faces it, uses it and goes back to its seat.
@@ -203,11 +247,11 @@
    * Back wall: the whiteboard, where long thinks get worked out. One user at a time each.
    */
   const RESOURCES = {
-    rule: { tile: [21, 3], approach: [21, 4], face: 'up', x: 21 * T + 1, y: 4 * T - 30, w: 14, h: 28, user: null },
-    skill: { tile: [20, 3], approach: [20, 4], face: 'up', x: 20 * T, y: 4 * T - 32, w: 16, h: 30, user: null },
+    rule: { tile: [PART_X - 1, 3], approach: [PART_X - 1, 4], face: 'up', x: (PART_X - 1) * T + 1, y: 4 * T - 30, w: 14, h: 28, user: null },
+    skill: { tile: [PART_X - 2, 3], approach: [PART_X - 2, 4], face: 'up', x: (PART_X - 2) * T, y: 4 * T - 32, w: 16, h: 30, user: null },
     printer: { tile: [0, ROWS - 1], approach: [0, ROWS - 2], face: 'down', x: 2, y: ROWS * T - 24, w: 16, h: 22, user: null },
-    outbox: { tile: [11, ROWS - 1], approach: [11, ROWS - 2], face: 'down', x: 11 * T, y: ROWS * T - 15, w: 16, h: 13, user: null },
-    web: { tile: [20, ROWS - 1], approach: [20, ROWS - 2], face: 'down', x: 20 * T + 1, y: ROWS * T - 30, w: 14, h: 28, user: null },
+    outbox: { tile: [11 + MID, ROWS - 1], approach: [11 + MID, ROWS - 2], face: 'down', x: (11 + MID) * T, y: ROWS * T - 15, w: 16, h: 13, user: null },
+    web: { tile: [PART_X - 2, ROWS - 1], approach: [PART_X - 2, ROWS - 2], face: 'down', x: (PART_X - 2) * T + 1, y: ROWS * T - 30, w: 14, h: 28, user: null },
     board: { tile: null, approach: [4, 3], face: 'up', x: 64, y: 4, w: 46, h: 24, user: null, notes: null },
   };
   /** Thinking this long without a break sends an agent to the whiteboard (or pacing, if it's taken). */
@@ -223,10 +267,10 @@
   let hourOverride = null; // preview hook: pretend it's this hour
 
   const PLANTS = [
-    { tile: [21, ROWS - 1], kind: 0 },
-    { tile: [23, 3], kind: 0 },
-    { tile: [44, 3], kind: 1 },
-    { tile: [44, ROWS - 1], kind: 0 },
+    { tile: [PART_X - 1, ROWS - 1], kind: 0 },
+    { tile: [23 + SH_L, 3], kind: 0 },
+    { tile: [44 + SH_R, 3], kind: 1 },
+    { tile: [44 + SH_R, ROWS - 1], kind: 0 },
   ];
 
   const blocked = [];
@@ -243,15 +287,15 @@
   for (const r of Object.values(RESOURCES)) if (r.tile) block(r.tile[0], r.tile[1]);
   for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL]) for (const [x, y] of thing.tiles) block(x, y);
   for (const a of ARCADES) block(a.tile[0], a.tile[1]);
-  for (let x = 25; x <= 27; x++) {
+  for (let x = 25 + SH_L; x <= 27 + SH_L; x++) {
     block(x, 4); // top sofa
     block(x, 6); // table
     block(x, 8); // bottom sofa
   }
-  block(24, 6);
-  block(28, 6);
-  for (let x = 28; x <= 31; x++) block(x, ROWS - 1); // kitchen counter
-  block(23, ROWS - 1); // water cooler
+  block(24 + SH_L, 6);
+  block(28 + SH_L, 6);
+  for (let x = 28 + SH_L; x <= 31 + SH_L; x++) block(x, ROWS - 1); // kitchen counter
+  block(23 + SH_L, ROWS - 1); // water cooler
 
   const tileFeet = (tx, ty) => ({ x: tx * T + 8, y: ty * T + 13 });
 
@@ -263,9 +307,10 @@
     for (const y of DOORWAY_ROWS) reserved.add(`${PART_X + 1},${y}`);
     // Not in front of the bottom sofa (it would hide the people sitting on it), and not on
     // the bottom row (their name tags would fall off the edge).
-    for (let x = 25; x <= 27; x++) reserved.add(`${x},9`);
-    for (const [x, y] of [[35, 4], [36, 4], [37, 4], [36, 5], [37, 8], [41, 7], [39, 6]]) reserved.add(`${x},${y}`);
-    const sights = [[26, 6], [36, 3], [39, 8], [31, 3], [42, 3]];
+    for (let x = 25 + SH_L; x <= 27 + SH_L; x++) reserved.add(`${x},9`);
+    for (const [x, y] of [[35, 4], [36, 4], [37, 4], [36, 5]]) reserved.add(`${x + SH_GAME},${y}`); // TV and bean bags
+    for (const [x, y] of [[37, 8], [41, 7], [39, 6]]) reserved.add(`${x + SH_POOL},${y}`); // round the pool table
+    const sights = [[26 + SH_L, 6], [36 + SH_GAME, 3], [39 + SH_POOL, 8], [31 + SH_BAR, 3], [42 + SH_R, 3]];
     for (let y = 3; y < ROWS - 1; y++) {
       for (let x = PART_X + 1; x < COLS; x++) {
         if (blocked[y][x] || reserved.has(`${x},${y}`)) continue;
@@ -363,19 +408,20 @@
     draw(S.windowSprite(), 18, 5);
     draw(S.whiteboard(), 64, 4);
     draw(S.officeSign(), SIGN.x, SIGN.y);
-    draw(S.clockSprite(), 197, 8);
-    draw(S.wallShelf(1), 216, 14);
-    draw(S.wallShelf(0), 258, 14);
-    draw(S.windowSprite(), 304, 5);
-    draw(S.frame('a'), 24 * T + 2, 10);
-    draw(S.frame('wide'), 25 * T + 6, 8);
-    draw(S.frame('b'), 27 * T + 8, 10);
-    draw(S.door(), 29 * T - 2, WALL_H - 31);
+    draw(S.clockSprite(), 197 + OX * T, 8);
+    draw(S.wallShelf(1), 216 + OX * T, 14);
+    draw(S.wallShelf(0), 258 + OX * T, 14);
+    draw(S.windowSprite(), 304 + OX * T, 5);
+    draw(S.frame('a'), (24 + SH_L) * T + 2, 10);
+    draw(S.frame('wide'), (25 + SH_L) * T + 6, 8);
+    draw(S.frame('b'), (27 + SH_L) * T + 8, 10);
+    draw(S.door(), DOOR_TILE[0] * T - 2, WALL_H - 31);
     draw(S.tv(), TV_POS.x, TV_POS.y);
     // rug in the game corner
-    R(34 * T + 4, 4 * T + 2, 4 * T + 8, 2 * T + 6, '#5b3f7a');
-    R(34 * T + 6, 4 * T + 4, 4 * T + 4, 2 * T + 2, '#6c4d8f');
-    for (let x = 34 * T + 8; x < 38 * T + 10; x += 6) R(x, 4 * T + 5, 2, 1, '#8b6bb0');
+    const gx = SH_GAME * T;
+    R(gx + 34 * T + 4, 4 * T + 2, 4 * T + 8, 2 * T + 6, '#5b3f7a');
+    R(gx + 34 * T + 6, 4 * T + 4, 4 * T + 4, 2 * T + 2, '#6c4d8f');
+    for (let x = gx + 34 * T + 8; x < gx + 38 * T + 10; x += 6) R(x, 4 * T + 5, 2, 1, '#8b6bb0');
 
     // partition wall with a doorway
     const px = PART_X * T;
@@ -1232,7 +1278,6 @@
    * The partition column belongs to both strips (the office's right wall, the lounge's left wall).
    */
   const ORIENTATIONS = ['auto', 'wide', 'stacked'];
-  const STRIP_GAP = 6;
   const LOUNGE_SX = PART_X * T;
   const OFFICE_SW = (PART_X + 1) * T;
   const VIEWS = {
@@ -2405,7 +2450,7 @@
     const o = RESOURCES.outbox;
     const p0 = { x: o.x + 8, y: o.y - 2 };
     const c = { x: o.x + 10, y: 20 };
-    const p1 = { x: 322, y: 15 };
+    const p1 = { x: 322 + OX * T, y: 15 };
     const at = (u) => ({
       x: (1 - u) * (1 - u) * p0.x + 2 * (1 - u) * u * c.x + u * u * p1.x,
       y: (1 - u) * (1 - u) * p0.y + 2 * (1 - u) * u * c.y + u * u * p1.y,
@@ -2507,7 +2552,7 @@
     [21, '#0b1430', '#18224a'],
     [24, '#0b1430', '#18224a'],
   ];
-  const PANES = [{ x: 20, y: 7 }, { x: 306, y: 7 }];
+  const PANES = [{ x: 20, y: 7 }, { x: 306 + OX * T, y: 7 }];
 
   function hourNow() {
     if (hourOverride != null) return hourOverride;
@@ -2590,12 +2635,12 @@
   function drawClock(h) {
     const hand = (a, len, col) => {
       wctx.fillStyle = col;
-      for (let i = 0; i <= len; i += 0.5) wctx.fillRect(Math.floor(202.5 + Math.sin(a) * i), Math.floor(13.5 - Math.cos(a) * i), 1, 1);
+      for (let i = 0; i <= len; i += 0.5) wctx.fillRect(Math.floor(202.5 + OX * T + Math.sin(a) * i), Math.floor(13.5 - Math.cos(a) * i), 1, 1);
     };
     hand((h % 1) * Math.PI * 2, 4.2, '#4a5063');
     hand(((h % 12) / 12) * Math.PI * 2, 2.8, '#2b2f3a');
     wctx.fillStyle = '#e5584f';
-    wctx.fillRect(202, 13, 1, 1);
+    wctx.fillRect(202 + OX * T, 13, 1, 1);
   }
 
   /** Light sources after dark: lamps at occupied seats, the lounge's screens, machines and kitchen. */
@@ -2729,8 +2774,8 @@
   }
 
   /** Department zones: a tinted, dashed-edged patch of floor under each desk column and a plaque on the wall. */
-  const ZONE_W = 52;
-  const zoneX = (col) => colX(col) - 10;
+  const ZONE_W = 52 + (PITCH - 4) * T;
+  const zoneX = (col) => colX(col) - 10 - (PITCH - 4) * 8;
   const PLAQUE = { y: 32, h: 10, w: 48 };
   const plaqueX = (col) => zoneX(col) + (ZONE_W - PLAQUE.w) / 2;
 
@@ -3107,12 +3152,26 @@
     return Math.max(0.25, Math.floor(z * 100) / 100);
   }
 
-  /** Auto: stack the rooms when that shows the office clearly bigger (a tall, narrow pane). */
+  /** Auto: stack the rooms when that shows the office clearly bigger (judged at the narrowest room widths). */
   function pickView(cw, ch) {
-    if (orientation !== 'auto') return VIEWS[orientation];
-    const fit = (v) => Math.min(cw / v.w, ch / v.h);
-    return fit(VIEWS.stacked) > fit(VIEWS.wide) * 1.15 ? VIEWS.stacked : VIEWS.wide;
+    return VIEWS[roomPlan(cw, ch, orientation).view];
   }
+
+  /**
+   * The rooms' width is fixed when the page loads. Once a resize (or an orientation change) settles and the
+   * pane calls for clearly different rooms, reload the page: characters are placed again at once.
+   */
+  let planTimer = 0;
+  function checkRoomPlan() {
+    clearTimeout(planTimer);
+    planTimer = setTimeout(() => {
+      const p = roomPlan(stage.clientWidth, stage.clientHeight, orientation);
+      if (!stage.clientWidth || !stage.clientHeight) return;
+      if (p.view !== PLAN.view || Math.abs(p.ox - OX) + Math.abs(p.lx - LX) >= 2) vscode.postMessage({ type: 'reload' });
+    }, 700);
+  }
+  if (typeof ResizeObserver === 'function') new ResizeObserver(checkRoomPlan).observe(stage);
+  else window.addEventListener('resize', checkRoomPlan);
 
   function layout() {
     dpr = window.devicePixelRatio || 1;
@@ -3874,6 +3933,7 @@
     if (!ORIENTATIONS.includes(o) || o === orientation) return;
     orientation = o;
     renderOrientation();
+    checkRoomPlan();
   }
   if (orientBtn) {
     orientBtn.onclick = () => {
