@@ -1,0 +1,228 @@
+// Exercises SessionTracker against a synthetic transcript and (optionally) a real one.
+// Usage: node dev/test-tracker.js [path/to/real-session.jsonl]
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const assert = require('assert');
+const { SessionTracker } = require('../out/transcript');
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-office-test-'));
+const sid = 'test-session';
+const file = path.join(dir, sid + '.jsonl');
+fs.writeFileSync(file, '');
+const ts = () => new Date().toISOString();
+const write = (o) => fs.appendFileSync(file, JSON.stringify({ timestamp: ts(), sessionId: sid, ...o }) + '\n');
+
+const tr = new SessionTracker(sid, () => file, 'start');
+let t = 1_000_000;
+const view = (delay = 7000) => {
+  tr.poll(t);
+  return tr.activityView(t, delay);
+};
+
+assert.strictEqual(view().status, 'idle');
+assert.strictEqual(view().label, 'Ready');
+
+write({ type: 'user', message: { role: 'user', content: 'fix the bug' } });
+assert.strictEqual(view().status, 'thinking');
+
+write({
+  type: 'assistant',
+  message: {
+    stop_reason: 'tool_use',
+    usage: { input_tokens: 5, cache_read_input_tokens: 40000, cache_creation_input_tokens: 1000, output_tokens: 200 },
+    content: [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: 'C:/x/src/app.ts' } }],
+  },
+});
+let v = view();
+assert.deepStrictEqual([v.status, v.activity, v.icon, v.detail], ['tool', 'type', 'edit', 'app.ts']);
+assert.strictEqual(tr.contextUsed, 41205);
+
+t += 8000; // silent for 8s with a pending Edit → probably a permission prompt
+assert.strictEqual(view().status, 'permission');
+assert.strictEqual(view(0).status, 'tool', 'heuristic disabled with delay 0');
+
+write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });
+assert.strictEqual(view().status, 'thinking');
+
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't2', name: 'Agent', input: { description: 'Explore code' } }] } });
+t += 60_000;
+assert.strictEqual(view().status, 'tool', 'long-running Agent tool is not a permission prompt');
+write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: 'done' }] } });
+
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't3', name: 'AskUserQuestion', input: { questions: [{ question: 'Which DB?' }] } }] } });
+v = view();
+assert.deepStrictEqual([v.status, v.detail], ['question', 'Which DB?']);
+write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', content: 'Postgres' }] } });
+
+write({ type: 'assistant', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done!' }] } });
+v = view();
+assert.deepStrictEqual([v.status, v.icon, v.label], ['idle', 'done', 'Waiting for your input']);
+
+// slash-command echo must not start a turn
+write({ type: 'user', message: { content: '<command-name>/model</command-name>' } });
+assert.strictEqual(view().status, 'idle');
+
+// interrupt ends a turn
+write({ type: 'user', message: { content: 'next task' } });
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't4', name: 'Bash', input: { command: 'npm test' } }] } });
+assert.strictEqual(view().status, 'tool');
+write({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
+assert.strictEqual(view().status, 'idle');
+
+// hooks: precise permission + stop, heuristic off
+write({ type: 'user', message: { content: 'deploy it' } });
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't5', name: 'Bash', input: { command: 'make deploy' } }] } });
+tr.applyHook({ t: Date.now(), e: 'PermissionRequest', s: sid });
+assert.strictEqual(view().status, 'permission');
+assert.strictEqual(view().label, 'Needs your approval');
+write({ type: 'user', timestamp: new Date(Date.now() + 50).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 't5', content: 'ok' }] } });
+t += 30_000;
+assert.strictEqual(view().status, 'thinking', 'no heuristic once hooks are seen');
+tr.applyHook({ t: Date.now(), e: 'Stop', s: sid });
+assert.strictEqual(view().status, 'idle');
+
+// ai-title + subagents
+write({ type: 'ai-title', aiTitle: 'Fix login bug' });
+view();
+assert.strictEqual(tr.title, 'Fix login bug');
+const subDir = path.join(dir, sid, 'subagents');
+fs.mkdirSync(subDir, { recursive: true });
+fs.writeFileSync(path.join(subDir, 'agent-a1.meta.json'), JSON.stringify({ description: 'Security review', agentType: 'acme-security-reviewer' }));
+fs.writeFileSync(
+  path.join(subDir, 'agent-a1.jsonl'),
+  [
+    { type: 'user', isSidechain: true, message: { content: 'review this' } },
+    { type: 'assistant', isSidechain: true, message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 's1', name: 'Grep', input: { pattern: 'token' } }] } },
+  ].map((o) => JSON.stringify(o)).join('\n') + '\n',
+);
+tr.pollSubagents(Date.now());
+let subs = tr.subagentViews(Date.now());
+assert.deepStrictEqual(
+  subs.map((s) => [s.name, s.agentType, s.task, s.status, s.icon, s.detail]),
+  [['acme-security-reviewer', 'acme-security-reviewer', 'Security review', 'tool', 'search', 'token']],
+);
+fs.writeFileSync(path.join(subDir, 'agent-a1.meta.json'), JSON.stringify({ description: 'Security review', finished: true }));
+const later = Date.now() + 10;
+fs.utimesSync(path.join(subDir, 'agent-a1.meta.json'), new Date(later), new Date(later));
+tr.pollSubagents(Date.now());
+assert.strictEqual(tr.subagentViews(Date.now()).length, 0, 'finished subagent removed');
+
+// skills & rules
+const at = (ms) => new Date(Date.now() + ms).toISOString();
+write({ type: 'attachment', timestamp: at(100), attachment: { type: 'skill_listing', names: ['xlsx', 'daily-log'] } });
+write({ type: 'attachment', timestamp: at(200), attachment: { type: 'instructions', files: [{ path: 'D:/Repo/CLAUDE.md', type: 'Project' }] } });
+write({ type: 'user', timestamp: at(300), message: { content: '<command-message>daily-log</command-message>\n<command-name>/daily-log</command-name>' } });
+write({ type: 'attachment', timestamp: at(400), attachment: { type: 'invoked_skills', skills: [{ name: 'daily-log' }] } });
+write({ type: 'assistant', timestamp: at(500), message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'k1', name: 'Skill', input: { skill: 'quality-gate' } }] } });
+v = view();
+assert.deepStrictEqual([v.icon, v.label, v.detail], ['skill', 'Using skill', 'quality-gate']);
+write({ type: 'attachment', timestamp: at(600), attachment: { type: 'nested_memory', path: 'D:\\Repo\\.claude\\rules\\dotnet\\testing.md', content: { type: 'Project' } } });
+write({ type: 'attachment', timestamp: at(700), attachment: { type: 'invoked_skills', skills: [{ name: 'daily-log' }, { name: 'quality-gate' }] } });
+view();
+assert.deepStrictEqual([...tr.skills.values()].map((s) => [s.name, s.count]), [['daily-log', 1], ['quality-gate', 1]], 're-attachments are not counted twice');
+assert.deepStrictEqual([...tr.rules.values()].map((r) => [r.name, r.kind]), [['Repo/CLAUDE.md', 'project'], ['testing', 'rule']]);
+assert.deepStrictEqual(tr.events.map((e) => `${e.kind}:${e.name}`), ['skill:daily-log', 'skill:quality-gate', 'rule:testing'], 'instruction files at startup do not flash');
+
+// agent names
+const { agentLabel, teamPrefix, isSafeAgentName } = require('../out/agents');
+const team = ['acme-azure-devops-agent', 'acme-code-reviewer', 'acme-jpm-api-agent', 'devops-sprint-planner'];
+assert.strictEqual(teamPrefix(team), 'acme-');
+assert.strictEqual(teamPrefix(['acme-a', 'acme-b']), undefined, 'two agents are not a team prefix');
+assert.strictEqual(agentLabel('acme-azure-devops-agent', team), 'azure devops agent');
+assert.strictEqual(agentLabel('devops-sprint-planner', team), 'devops sprint planner');
+assert.strictEqual(agentLabel('general-purpose', team), 'general purpose');
+assert.strictEqual(agentLabel('plugin:code-reviewer', team), 'code reviewer');
+assert.strictEqual(agentLabel('acme-azure-devops-agent'), 'acme azure devops agent', 'no prefix stripped without context');
+assert.ok(isSafeAgentName('acme-azure-devops-agent') && isSafeAgentName('plugin:x_y.z'));
+assert.ok(!isSafeAgentName('x; rm -rf /') && !isSafeAgentName('a b') && !isSafeAgentName(''));
+
+// MCP tools
+const { parseMcpName, mcpActivity } = require('../out/toolInfo');
+assert.deepStrictEqual(parseMcpName('mcp__azure-devops__wit_query'), { server: 'azure-devops', tool: 'wit_query' });
+assert.deepStrictEqual(parseMcpName('mcp__claude_ai_Microsoft_365__outlook_email_search'), { server: 'Microsoft 365', tool: 'outlook_email_search' });
+assert.strictEqual(parseMcpName('Read'), undefined);
+assert.strictEqual(mcpActivity('wit_query'), 'read');
+assert.strictEqual(mcpActivity('take_screenshot'), 'read');
+assert.strictEqual(mcpActivity('wit_work_item_write'), 'type', 'write verbs win over read verbs');
+assert.strictEqual(mcpActivity('click'), 'type');
+assert.strictEqual(mcpActivity('frobnicate'), 'type', 'unknown verbs count as work');
+
+write({ type: 'user', message: { content: 'check the board' } });
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'm1', name: 'mcp__azure-devops__wit_query', input: {} }] } });
+v = view(0);
+assert.deepStrictEqual([v.status, v.activity, v.icon, v.label, v.detail, v.server], ['tool', 'read', 'mcp', 'azure-devops', 'wit query', 'azure-devops']);
+write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'm1', content: 'ok' }] } });
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'm2', name: 'mcp__azure-devops__wit_work_item_write', input: {} }] } });
+v = view(0);
+assert.deepStrictEqual([v.activity, v.server], ['type', 'azure-devops']);
+write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'm2', content: 'ok' }] } });
+write({ type: 'assistant', message: { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'm3', name: 'mcp__chrome-devtools__click', input: {} }] } });
+write({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'm3', content: 'ok' }] } });
+v = view(0);
+assert.strictEqual(v.server, undefined, 'no server once the MCP call has finished');
+assert.deepStrictEqual(
+  [...tr.mcp.values()].map((m) => [m.server, m.count, m.lastTool]),
+  [['azure-devops', 2, 'wit_work_item_write'], ['chrome-devtools', 1, 'click']],
+);
+
+console.log('synthetic transcript: all assertions passed');
+
+// Partial line written in two chunks must be parsed once complete.
+const f2 = path.join(dir, 'chunk.jsonl');
+fs.writeFileSync(f2, '');
+const tr2 = new SessionTracker('chunk', () => f2, 'start');
+const line = JSON.stringify({ type: 'user', message: { content: 'héllo ünïcode' } });
+const buf = Buffer.from(line + '\n');
+fs.appendFileSync(f2, buf.subarray(0, 20));
+tr2.poll(1);
+assert.strictEqual(tr2.turnActive, false);
+fs.appendFileSync(f2, buf.subarray(20));
+tr2.poll(2);
+assert.strictEqual(tr2.turnActive, true);
+console.log('chunked writes: ok');
+
+// Departments
+{
+  const { classifyAgent, assignDepartments } = require('../out/agents');
+  const id = (name, description, department) => classifyAgent({ name, description, department }).id;
+  assert.strictEqual(id('acme-qa-engineer'), 'qa');
+  assert.strictEqual(id('unit-test-writer'), 'qa');
+  assert.strictEqual(id('security-reviewer'), 'security');
+  assert.strictEqual(id('trd-analyst'), 'ba');
+  assert.strictEqual(id('ui-designer'), 'ui');
+  assert.strictEqual(id('angular-styling'), 'ui');
+  assert.strictEqual(id('angular-dev'), 'dev');
+  assert.strictEqual(id('database-expert'), 'data');
+  assert.strictEqual(id('azure-devops-agent'), 'devops');
+  assert.strictEqual(id('release-notes'), 'docs');
+  assert.strictEqual(id('helpdesk-bot'), 'support');
+  assert.strictEqual(id('helper', 'Writes unit tests and checks test coverage'), 'qa'); // from the description
+  assert.strictEqual(id('helper', 'Does things'), 'general');
+  assert.strictEqual(id('wiki-writer', '', 'QA'), 'qa'); // front matter wins
+  assert.strictEqual(classifyAgent({ name: 'qa-engineer' }, 'Platform').name, 'Platform'); // setting wins
+
+  const names = ['angular-dev', 'angular-styling', 'azure-devops-agent', 'bizlogic-documenter', 'code-reviewer', 'database-expert', 'devextreme-expert', 'devops-agent', 'dotnet-analyser', 'dotnet-backend', 'jpm-api-agent', 'qa-engineer', 'release-doc-generator', 'release-handoff', 'release-notes', 'security-reviewer', 'solution-architect', 'solution-documenter', 'sonar-fixer', 'spec-author', 'trd-analyst', 'ui-designer', 'unit-test-writer', 'wiki-writer'];
+  const { departments, byAgent } = assignDepartments(names.map((name) => ({ name })), 5);
+  assert.deepStrictEqual(departments.map((d) => d.name), ['Dev', 'QA', 'BA', 'UI & UX', 'Support']);
+  assert.strictEqual(byAgent.get('security-reviewer'), 'qa'); // Security folded into QA
+  assert.strictEqual(byAgent.get('database-expert'), 'dev'); // Data folded into Dev
+  assert.strictEqual(byAgent.get('release-notes'), 'support'); // Docs folded into Support
+  // Room to spare: specific departments stay on their own.
+  const wide = assignDepartments(['qa-engineer', 'security-reviewer', 'angular-dev'].map((name) => ({ name })), 5);
+  assert.deepStrictEqual(wide.departments.map((d) => d.name), ['Dev', 'QA', 'Security']);
+  // Nothing left to fold: the smallest share an "Other" column.
+  const many = assignDepartments(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => ({ name: n, department: 'Team ' + n })), 3);
+  assert.strictEqual(many.departments.length, 3);
+  assert.strictEqual(many.departments[2].name, 'Other');
+  console.log('departments: ok');
+}
+
+const real = process.argv[2];
+if (real) {
+  const r = new SessionTracker(path.basename(real, '.jsonl'), () => real, 2 * 1024 * 1024);
+  r.poll(Date.now());
+  r.pollSubagents(Date.now());
+  console.log('real session:', JSON.stringify({ ...r.activityView(Date.now(), 7000), title: r.title, context: r.contextUsed, model: r.requestedModel }));
+}
+fs.rmSync(dir, { recursive: true, force: true });
