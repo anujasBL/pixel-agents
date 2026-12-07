@@ -170,6 +170,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
   ) {
     context.subscriptions.push(
       manager.onDidChange((agents) => this.post({ type: 'agents', agents })),
+      manager.onChat((u) => this.post({ type: 'chat', ...u })),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.postInit()),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (['officeName', 'orientation', ...Object.keys(FEATURES)].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
@@ -266,6 +267,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     switch (m?.type) {
       case 'ready':
         this.ready = true;
+        this.manager.closeChat(); // the page (re)loaded: it asks again for the chat it shows
         this.postInit();
         this.postRoster(true); // before the agents, so roster characters are placed in one go
         this.post({ type: 'agents', agents: this.manager.current });
@@ -306,6 +308,12 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       }
       case 'focus':
         this.manager.focus(String(m.id));
+        break;
+      case 'openChat':
+        this.manager.openChat(String(m.id));
+        break;
+      case 'closeChat':
+        this.manager.closeChat(String(m.id));
         break;
       case 'sendPrompt':
         this.post({ type: 'notice', id: String(m.id), text: this.manager.sendPrompt(String(m.id), String(m.text ?? '')) });
@@ -406,6 +414,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
 <div id="layoutMenu" role="menu" hidden></div>
 <div id="settingsMenu" role="menu" hidden></div>
 <div id="agentCard" role="dialog" aria-label="Agent actions" hidden></div>
+<div id="chatWin" role="dialog" aria-label="Chat" hidden></div>
 <div id="launcher" hidden>
   <form id="launchForm" class="dialog">
     <h2>New agent</h2>
