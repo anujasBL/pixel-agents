@@ -1,0 +1,2351 @@
+// Pixel Office webview: renders the office + lounge and the agents, talks to the extension.
+//
+// Busy agents work at their desk in the office (left room). Agents waiting for you
+// (turn finished, or freshly launched) relax in the lounge (right room) until called.
+(function () {
+  'use strict';
+
+  const S = window.Sprites;
+  const vscode = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : { postMessage() {}, getState() {}, setState() {} };
+
+  // ------------------------------------------------------------------ world layout
+
+  const T = 16;
+  const COLS = 41;
+  const DESK_ROWS = 3; // desks per department column
+  const ROWS = 4 + 3 * DESK_ROWS; // wall (3) + a seat/desk/aisle triple per desk row + a bottom aisle
+  const WORLD_W = COLS * T;
+  const WORLD_H = ROWS * T;
+  const WALL_H = 3 * T;
+
+  const PART_X = 22; // partition column: office 0..21 (22 cols) and lounge 23..40 (18 cols), 55 : 45
+  const DOORWAY_ROWS = [6, 7];
+  const DOOR_TILE = [29, 3];
+  const DOOR_POS = { x: 29 * T + 8, y: 50 };
+
+  /** Office layout, chosen with the Layout button: one desk each, or shared team tables. */
+  const LAYOUT_IDS = ['teamTables', 'bullpen', 'desks', 'cubicles'];
+  const LAYOUT = LAYOUT_IDS.includes(document.body.dataset.layout) ? document.body.dataset.layout : 'teamTables';
+  const DESKY = LAYOUT === 'desks' || LAYOUT === 'cubicles'; // one desk per person (same seats either way)
+  const DESK_COLS = 5; // one department per column
+  const colX = (c) => (1 + c * 4) * T; // left edge of a column's furniture
+
+  /**
+   * Seats in the office. Each has a column, a rank (the order seats fill within a column), the way its
+   * sitter faces, where its name tag goes and the tiles its furniture blocks.
+   */
+  const STATIONS = [];
+  /** Team tables (teamTables layout): two 4-seat tables per column. */
+  const PODS = [];
+  if (DESKY) {
+    for (let r = 0; r < DESK_ROWS; r++) {
+      for (let c = 0; c < DESK_COLS; c++) {
+        const sx = 1 + c * 4;
+        const sy = 3 + r * 3;
+        const deskX = sx * T;
+        const deskTopY = (sy + 1) * T - 4;
+        STATIONS.push({
+          index: STATIONS.length,
+          col: c,
+          rank: r,
+          face: 'down',
+          sx,
+          sy,
+          deskX,
+          deskTopY,
+          approach: [sx, sy],
+          seat: { x: deskX + 16, y: deskTopY + 8 },
+          helperSpot: [sx + 2, sy],
+          label: { x: deskX + 16, y: deskTopY + 23, anchor: 'center' },
+          hit: { x0: deskX, x1: deskX + 32, y1: deskTopY + 22 },
+          blocks: [[sx, sy + 1], [sx + 1, sy + 1]],
+        });
+      }
+    }
+  } else {
+    // Two tables per column (table rows 4 and 9), three in the bullpen. Two sit behind each table facing
+    // you, two in front with their backs to you. Seats fill front-facing first, top table first.
+    const TABLE_ROWS = LAYOUT === 'bullpen' ? [4, 7, 10] : [4, 9];
+    for (let c = 0; c < DESK_COLS; c++) {
+      const sx = 1 + c * 4;
+      const pods = TABLE_ROWS.map((tr) => {
+        const pod = { col: c, tr, x: sx * T - 6, top: tr * T - 6, seats: [], blocks: [[sx, tr], [sx + 1, tr]] };
+        PODS.push(pod);
+        return pod;
+      });
+      let rank = 0;
+      for (const face of ['down', 'up']) {
+        for (const pod of pods) {
+          for (const k of [0, 1]) {
+            const x = (sx + k) * T + 8;
+            const front = face === 'down';
+            const st = {
+              index: STATIONS.length,
+              col: c,
+              rank: rank++,
+              face,
+              pod,
+              side: k,
+              approach: [sx + k, front ? pod.tr - 1 : pod.tr + 1],
+              seat: { x, y: front ? pod.top + 8 : pod.top + 36 },
+              clipY: pod.top + 2,
+              helperSpot: [sx + 2, front ? pod.tr - 1 : pod.tr + 1],
+              // Name tags sit on the table (front row) or under the chair (back row), pushed outwards.
+              label: { x: k ? x - 5 : x + 5, y: front ? pod.top + 1 : pod.top + 37, anchor: k ? 'left' : 'right' },
+              hit: front ? { x0: x - 8, x1: x + 8, y0: pod.top - 18, y1: pod.top + 8 } : { x0: x - 8, x1: x + 8, y0: pod.top + 12, y1: pod.top + 36 },
+              blocks: [],
+            };
+            pod.seats.push(st);
+            STATIONS.push(st);
+          }
+        }
+      }
+    }
+  }
+
+  // Lounge furniture (world px). Sofas sit around a coffee table, a kitchen runs along the bottom.
+  const SOFA_TOP = { x: 25 * T, y: 5 * T - 22 }; // faces the viewer
+  const SOFA_BOTTOM = { x: 25 * T, y: 9 * T - 20 }; // faces away
+  const ARM_LEFT = { x: 24 * T, y: 6 * T - 6 }; // faces right
+  const ARM_RIGHT = { x: 28 * T, y: 6 * T - 6 }; // faces left
+  const TABLE = { x: 25 * T, y: 6 * T + 1 };
+  const KITCHEN = { x: 28 * T, y: ROWS * T - 34 };
+  const COOLER = { x: 23 * T + 2, y: ROWS * T - 30 };
+
+  // Games & snacks (right half of the lounge).
+  const COFFEE_BAR = { x: 30 * T + 2, y: 4 * T - 30, tiles: [[30, 3], [31, 3], [32, 3]] };
+  const TV_POS = { x: 33 * T + 2, y: 12 };
+  const TV_STAND = { x: 33 * T, y: 4 * T - 14, tiles: [[33, 3], [34, 3], [35, 3]] };
+  const VENDING = { x: 36 * T + 2, y: 4 * T - 40, tiles: [[36, 3], [37, 3]] };
+  const ARCADES = [
+    { x: 38 * T, y: 4 * T - 34, tile: [38, 3], color: '#e5584f' },
+    { x: 39 * T + 1, y: 4 * T - 34, tile: [39, 3], color: '#36b979' },
+  ];
+  const POOL = { x: 35 * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[35, 7], [36, 7], [37, 7], [35, 8], [36, 8], [37, 8]] };
+
+  /** Places in the lounge. Seats are preferred over standing spots. */
+  const LOUNGE = [
+    ...[0, 1, 2].map((i) => ({ approach: [25 + i, 5], pos: { x: (25 + i) * T + 8, y: SOFA_TOP.y + 22 }, pose: 'sofa', dir: 'down', sortY: SOFA_TOP.y + 22.5, seat: true })),
+    ...[0, 1, 2].map((i) => ({ approach: [25 + i, 7], pos: { x: (25 + i) * T + 8, y: SOFA_BOTTOM.y + 12 }, pose: 'sofa', dir: 'up', sortY: SOFA_BOTTOM.y + 12, seat: true })),
+    { approach: [24, 5], pos: { x: 24 * T + 8, y: ARM_LEFT.y + 19 }, pose: 'sit', dir: 'right', sortY: ARM_LEFT.y + 19, seat: true },
+    { approach: [28, 5], pos: { x: 28 * T + 8, y: ARM_RIGHT.y + 19 }, pose: 'sit', dir: 'left', sortY: ARM_RIGHT.y + 19, seat: true },
+  ];
+
+  /** Activity spots: idle agents wander over now and then. They are never used as plain resting places. */
+  const ACTIVITY_SPOTS = [
+    { act: 'coffee', approach: [30, 4], dir: 'up', machine: 'bar' },
+    { act: 'coffee', approach: [31, 4], dir: 'up', machine: 'bar' },
+    { act: 'coffee', approach: [28, ROWS - 2], dir: 'down', machine: 'kitchen' },
+    { act: 'game', approach: [33, 5], pos: { x: 33 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#7b5ea7' },
+    { act: 'game', approach: [35, 5], pos: { x: 35 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#3f8fb0' },
+    { act: 'pool', approach: [34, 7], dir: 'right' },
+    { act: 'pool', approach: [38, 8], dir: 'left' },
+    { act: 'pool', approach: [36, 9], dir: 'up' },
+    { act: 'snack', approach: [36, 4], dir: 'up' },
+    { act: 'arcade', approach: [38, 4], dir: 'up', cabinet: 0 },
+    { act: 'arcade', approach: [39, 4], dir: 'up', cabinet: 1 },
+  ];
+  for (const a of ACTIVITY_SPOTS) LOUNGE.push(a);
+  const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000] };
+
+  /** Office nameplate on the back wall, between the whiteboard and the clock. */
+  const SIGN = { x: 116, y: 7, w: S.SIGN_W, h: S.SIGN_H };
+  let officeName = '';
+
+  /** Shared MCP server rack in the office, against the partition. */
+  const RACK = { tiles: [[21, 9], [21, 10]], x: 21 * T + 1, y: 11 * T - 32, w: 14, h: 32 };
+
+  const PLANTS = [
+    { tile: [21, 3], kind: 1 },
+    { tile: [21, ROWS - 1], kind: 0 },
+    { tile: [23, 3], kind: 0 },
+    { tile: [40, 3], kind: 1 },
+    { tile: [40, ROWS - 1], kind: 0 },
+  ];
+
+  const blocked = [];
+  for (let y = 0; y < ROWS; y++) blocked.push(new Array(COLS).fill(y < 3));
+  const block = (x, y) => {
+    if (x >= 0 && y >= 0 && x < COLS && y < ROWS) blocked[y][x] = true;
+  };
+  for (let y = 3; y < ROWS; y++) if (!DOORWAY_ROWS.includes(y)) block(PART_X, y);
+  for (const st of STATIONS) for (const [x, y] of st.blocks) block(x, y);
+  for (const p of PODS) for (const [x, y] of p.blocks) block(x, y);
+  for (const p of PLANTS) block(p.tile[0], p.tile[1]);
+  for (const [x, y] of RACK.tiles) block(x, y);
+  for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL]) for (const [x, y] of thing.tiles) block(x, y);
+  for (const a of ARCADES) block(a.tile[0], a.tile[1]);
+  for (let x = 25; x <= 27; x++) {
+    block(x, 4); // top sofa
+    block(x, 6); // table
+    block(x, 8); // bottom sofa
+  }
+  block(24, 6);
+  block(28, 6);
+  for (let x = 28; x <= 31; x++) block(x, ROWS - 1); // kitchen counter
+  block(23, ROWS - 1); // water cooler
+
+  const tileFeet = (tx, ty) => ({ x: tx * T + 8, y: ty * T + 13 });
+
+  // Standing spots: every free lounge tile, facing the coffee table. Tier 1 is a checkerboard
+  // (room to breathe), tier 2 fills the gaps when the agent roster is large.
+  {
+    const reserved = new Set(LOUNGE.map((l) => l.approach.join(',')));
+    reserved.add(DOOR_TILE.join(','));
+    for (const y of DOORWAY_ROWS) reserved.add(`${PART_X + 1},${y}`);
+    // Not in front of the bottom sofa (it would hide the people sitting on it), and not on
+    // the bottom row (their name tags would fall off the edge).
+    for (let x = 25; x <= 27; x++) reserved.add(`${x},9`);
+    for (const [x, y] of [[33, 4], [34, 4], [35, 4], [34, 5], [34, 8], [38, 7], [36, 6]]) reserved.add(`${x},${y}`);
+    const sights = [[26, 6], [34, 3], [36, 8], [31, 3], [38, 3]];
+    for (let y = 3; y < ROWS - 1; y++) {
+      for (let x = PART_X + 1; x < COLS; x++) {
+        if (blocked[y][x] || reserved.has(`${x},${y}`)) continue;
+        const [sx, sy] = sights.reduce((b, q) => (Math.hypot(q[0] - x, q[1] - y) < Math.hypot(b[0] - x, b[1] - y) ? q : b));
+        const dx = sx - x, dy = sy - y;
+        const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+        LOUNGE.push({ approach: [x, y], dir, tier: (x + y) % 2 === 0 ? 1 : 2 });
+      }
+    }
+  }
+  const loungeTier = (i) => (LOUNGE[i].act ? 3 : LOUNGE[i].seat ? 0 : LOUNGE[i].tier || 1);
+
+  function findPath(from, to) {
+    const key = (x, y) => y * COLS + x;
+    const prev = new Map();
+    const q = [from];
+    prev.set(key(from[0], from[1]), null);
+    while (q.length) {
+      const [x, y] = q.shift();
+      if (x === to[0] && y === to[1]) break;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+        if (blocked[ny][nx] && !(nx === to[0] && ny === to[1])) continue;
+        const k = key(nx, ny);
+        if (prev.has(k)) continue;
+        prev.set(k, [x, y]);
+        q.push([nx, ny]);
+      }
+    }
+    if (!prev.has(key(to[0], to[1]))) return [to];
+    const out = [];
+    for (let p = to; p; p = prev.get(key(p[0], p[1]))) out.unshift(p);
+    return out.slice(1);
+  }
+
+  // ------------------------------------------------------------------ static background
+
+  function renderBackground() {
+    const c = document.createElement('canvas');
+    c.width = WORLD_W;
+    c.height = WORLD_H;
+    const g = c.getContext('2d');
+    const R = (x, y, w, h, col) => {
+      g.fillStyle = col;
+      g.fillRect(x, y, w, h);
+    };
+    const officeW = PART_X * T;
+    const loungeX = (PART_X + 1) * T;
+
+    // office: wood planks
+    for (let y = WALL_H; y < WORLD_H; y += 4) {
+      const row = (y - WALL_H) / 4;
+      R(0, y, officeW, 4, row % 2 ? '#c99b6d' : '#c4956a');
+      R(0, y + 3, officeW, 1, '#b5865b');
+      const off = (row * 37) % 48;
+      for (let x = off; x < officeW; x += 48) R(x, y, 1, 3, '#b0815a');
+    }
+    // lounge: blue carpet wall to wall, kitchen corner included
+    R(loungeX, WALL_H, WORLD_W - loungeX, WORLD_H - WALL_H, '#4f6594');
+    for (let y = WALL_H; y < WORLD_H; y += 4) {
+      for (let x = loungeX + ((y / 4) % 2) * 2; x < WORLD_W; x += 4) R(x, y, 1, 1, '#5a70a0');
+    }
+
+    // office back wall (cream)
+    R(0, 0, officeW, WALL_H, '#e6dac4');
+    R(0, 0, officeW, 3, '#b9a98c');
+    R(0, 28, officeW, 1, '#cdbd9f');
+    R(0, 29, officeW, 15, '#d8c9ac');
+    for (let x = 6; x < officeW; x += 12) R(x, 30, 1, 13, '#cdbd9f');
+    R(0, 44, officeW, 4, '#7a5a40');
+    R(0, 44, officeW, 1, '#94704f');
+    // lounge back wall (navy)
+    R(loungeX, 0, WORLD_W - loungeX, WALL_H, '#2f3d5c');
+    R(loungeX, 0, WORLD_W - loungeX, 3, '#24304a');
+    R(loungeX, 30, WORLD_W - loungeX, 14, '#283552');
+    R(loungeX, 44, WORLD_W - loungeX, 4, '#1d263b');
+    R(loungeX, 44, WORLD_W - loungeX, 1, '#3a4a6e');
+
+    const draw = (spr, x, y) => g.drawImage(spr, x - 1, y - 1);
+    draw(S.windowSprite(), 18, 5);
+    draw(S.whiteboard(), 64, 4);
+    draw(S.officeSign(), SIGN.x, SIGN.y);
+    draw(S.clockSprite(), 197, 8);
+    draw(S.wallShelf(1), 216, 14);
+    draw(S.wallShelf(0), 258, 14);
+    draw(S.windowSprite(), 304, 5);
+    draw(S.frame('a'), 24 * T + 2, 10);
+    draw(S.frame('wide'), 25 * T + 6, 8);
+    draw(S.frame('b'), 27 * T + 8, 10);
+    draw(S.door(), 29 * T - 2, WALL_H - 31);
+    draw(S.tv(), TV_POS.x, TV_POS.y);
+    // rug in the game corner
+    R(32 * T + 4, 4 * T + 2, 4 * T + 8, 2 * T + 6, '#5b3f7a');
+    R(32 * T + 6, 4 * T + 4, 4 * T + 4, 2 * T + 2, '#6c4d8f');
+    for (let x = 32 * T + 8; x < 36 * T + 10; x += 6) R(x, 4 * T + 5, 2, 1, '#8b6bb0');
+
+    // partition wall with a doorway
+    const px = PART_X * T;
+    const top = DOORWAY_ROWS[0] * T;
+    const bottom = (DOORWAY_ROWS[DOORWAY_ROWS.length - 1] + 1) * T;
+    R(px, 0, T, top, '#2a2838');
+    R(px + 2, 0, T - 4, top - 6, '#353247');
+    R(px, top - 6, T, 6, '#4a4560');
+    R(px, top, T, bottom - top, '#8c7a62'); // threshold
+    R(px, top, T, 1, '#6f604c');
+    R(px, bottom, T, WORLD_H - bottom, '#2a2838');
+    R(px + 2, bottom, T - 4, WORLD_H - bottom, '#353247');
+
+    // outer frame
+    R(0, 0, 2, WORLD_H, '#2a2838');
+    R(WORLD_W - 2, 0, 2, WORLD_H, '#2a2838');
+    R(0, WORLD_H - 2, WORLD_W, 2, '#2a2838');
+    return c;
+  }
+
+  // ------------------------------------------------------------------ state
+
+  const saved = vscode.getState() || {};
+  const MEMORY_KEY = DESKY ? 'desks' : 'desks:' + LAYOUT; // seat numbers differ per layout
+  const deskMemory = saved[MEMORY_KEY] || {};
+  let userZoom = saved.zoom || 0; // 0 = fit
+  let pan = { x: 0, y: 0 };
+
+  let folders = [];
+  let soundOn = true;
+  let agents = [];
+  let roster = []; // custom agents from .claude/agents: [{ name, label, description, scope, folder, dept }]
+  let departments = []; // [{ id, name, color, members }], one per desk column, left to right
+  const deptColumn = new Map(); // dept id -> desk column
+  let plaqueHover = null;
+  let firstSync = true;
+  const bootAt = performance.now();
+  const actors = new Map(); // id -> Actor
+  const deskOwner = new Array(STATIONS.length).fill(null);
+  const loungeOwner = new Array(LOUNGE.length).fill(null);
+
+  function persist() {
+    vscode.setState({ ...(vscode.getState() || {}), [MEMORY_KEY]: deskMemory, zoom: userZoom });
+  }
+
+  const now = () => performance.now();
+  const rand = (a, b) => a + Math.random() * (b - a);
+
+  // ------------------------------------------------------------------ actors
+
+  const STROLL_SPEED = 46; // px / s
+  const HURRY_SPEED = 84; // called to work
+  const TO_LOUNGE_AFTER = 3500; // ms at the desk after finishing (wave + ✓) before heading to the lounge
+  const DONE_BUBBLE_MS = 20_000;
+  const FLASH_MS = 2600;
+
+  const BUSY = new Set(['tool', 'thinking', 'permission', 'question']);
+
+  class Actor {
+    constructor(id, palette, isSub) {
+      this.id = id;
+      this.palette = palette;
+      this.isSub = isSub;
+      this.view = null;
+      this.parentId = null;
+      this.desk = null;
+      this.lounge = null;
+      this.x = DOOR_POS.x;
+      this.y = DOOR_POS.y;
+      this.tile = DOOR_TILE.slice();
+      this.dir = 'down';
+      this.mode = 'walk'; // walk | desk | lounge | stand
+      this.path = [];
+      this.goal = null;
+      this.speed = STROLL_SPEED;
+      this.alpha = 0;
+      this.leaving = false;
+      this.walked = 0;
+      this.idleSince = now();
+      this.doneUntil = 0;
+      this.waveUntil = 0;
+      this.nextShuffleAt = now() + rand(5_000, 30_000);
+      this.actStart = 0;
+      this.actUntil = 0;
+      this.carry = null; // { kind: 'mug' | 'snack', until }
+      this.blinkAt = now() + rand(1500, 4000);
+      this.lastStatus = null;
+      this.flash = null;
+      this.flashQueue = [];
+      this.lastEventAt = Date.now() - 5000;
+    }
+
+    get wantsDesk() {
+      if (this.isSub) return true;
+      if (this.isRoster) return BUSY.has(this.view ? this.view.status : 'idle');
+      return BUSY.has(this.view ? this.view.status : 'starting');
+    }
+
+    placeAtDesk() {
+      const st = STATIONS[this.desk];
+      Object.assign(this, { x: st.seat.x, y: st.seat.y, tile: st.approach.slice(), mode: 'desk', dir: st.face, alpha: 1, path: [] });
+      this.goal = { kind: 'desk' };
+    }
+
+    placeInLounge(i) {
+      const l = LOUNGE[i];
+      const p = l.pos || tileFeet(l.approach[0], l.approach[1]);
+      Object.assign(this, { x: p.x, y: p.y, tile: l.approach.slice(), mode: 'lounge', dir: l.dir, alpha: 1, path: [], lounge: i });
+      this.goal = { kind: 'lounge' };
+    }
+
+    go(goal, speed) {
+      this.goal = goal;
+      this.speed = speed || STROLL_SPEED;
+      const target = goalTile(this, goal);
+      if (!target) return;
+      const tiles = findPath(this.tile, target);
+      this.path = tiles.map(([x, y]) => ({ ...tileFeet(x, y), tile: [x, y] }));
+      // Get up from a seat by stepping back onto its approach tile first.
+      if (this.mode === 'desk' || this.mode === 'lounge') {
+        this.path.unshift({ ...tileFeet(this.tile[0], this.tile[1]), tile: this.tile.slice() });
+      }
+      const final = goalPoint(this, goal);
+      if (final) this.path.push({ ...final, tile: target });
+      this.mode = 'walk';
+    }
+
+    update(dt) {
+      if (this.alpha < 1 && !this.leaving) this.alpha = Math.min(1, this.alpha + dt * 2.5);
+      if (this.mode !== 'walk') return;
+      const wp = this.path[0];
+      if (!wp) {
+        this.arrive();
+        return;
+      }
+      const dx = wp.x - this.x;
+      const dy = wp.y - this.y;
+      const dist = Math.hypot(dx, dy);
+      const step = this.speed * dt;
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        this.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+      }
+      if (dist <= step) {
+        this.x = wp.x;
+        this.y = wp.y;
+        if (wp.tile) this.tile = wp.tile.slice();
+        this.path.shift();
+      } else {
+        this.x += (dx / dist) * step;
+        this.y += (dy / dist) * step;
+      }
+      this.walked += Math.min(step, dist);
+      if (this.leaving && this.path.length <= 1) this.alpha = Math.max(0, this.alpha - dt * 2.5);
+    }
+
+    arrive() {
+      const g = this.goal;
+      if (!g) {
+        this.mode = 'stand';
+      } else if (g.kind === 'door') {
+        this.gone = true;
+      } else if (g.kind === 'desk') {
+        this.mode = 'desk';
+        this.dir = this.desk != null ? STATIONS[this.desk].face : 'down';
+      } else if (g.kind === 'lounge') {
+        this.mode = 'lounge';
+        this.dir = LOUNGE[this.lounge].dir;
+        if (this.isRoster) releaseDesk(this); // roster agents only borrow a desk while working
+        const act = LOUNGE[this.lounge].act;
+        if (act) {
+          this.actStart = now();
+          this.actUntil = this.actStart + rand(ACT_MS[act][0], ACT_MS[act][1]);
+        }
+      } else {
+        this.mode = 'stand';
+        this.dir = g.face || 'down';
+      }
+    }
+  }
+
+  function goalTile(actor, goal) {
+    if (goal.kind === 'desk') return STATIONS[actor.desk].approach;
+    if (goal.kind === 'lounge') return LOUNGE[actor.lounge].approach;
+    if (goal.kind === 'door') return DOOR_TILE;
+    if (goal.kind === 'tile') return goal.tile;
+    return null;
+  }
+
+  function goalPoint(actor, goal) {
+    if (goal.kind === 'desk') return STATIONS[actor.desk].seat;
+    if (goal.kind === 'lounge') return LOUNGE[actor.lounge].pos || null;
+    if (goal.kind === 'door') return DOOR_POS;
+    return null;
+  }
+
+  function freeDesk(preferred, near) {
+    if (preferred != null && preferred < STATIONS.length && deskOwner[preferred] == null) return preferred;
+    let best = null;
+    let bestD = Infinity;
+    for (let i = 0; i < STATIONS.length; i++) {
+      if (deskOwner[i] != null) continue;
+      const a = STATIONS[i];
+      let d = a.rank * DESK_COLS + a.col; // no anchor: fill row by row across the office
+      if (near != null) {
+        const b = STATIONS[near];
+        d = Math.abs(a.approach[0] - b.approach[0]) / 4 + Math.abs(a.approach[1] - b.approach[1]) / 3;
+      }
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  const colSeats = (col) => STATIONS.filter((s) => s.col === col).sort((a, b) => a.rank - b.rank);
+  const freeIn = (col) => {
+    const s = colSeats(col).find((x) => deskOwner[x.index] == null);
+    return s ? s.index : null;
+  };
+
+  function setDepartments(list) {
+    departments = (Array.isArray(list) ? list : []).slice(0, DESK_COLS);
+    deptColumn.clear();
+    departments.forEach((d, i) => deptColumn.set(d.id, i));
+  }
+  const deptById = (id) => departments.find((d) => d.id === id) || null;
+  const deptOfType = (agentType) => {
+    const r = agentType && roster.find((x) => x.name === agentType);
+    return r && r.dept ? deptById(r.dept) : null;
+  };
+  const openColumns = () => [...Array(DESK_COLS).keys()].filter((c) => ![...deptColumn.values()].includes(c));
+
+  /** A seat in the agent's department column (in fill order), else a column no department uses, else the nearest. */
+  function deptDesk(deptId, near, preferred) {
+    const col = deptId != null ? deptColumn.get(deptId) : undefined;
+    if (col == null) return freeDesk(preferred, near);
+    if (preferred != null && STATIONS[preferred] && STATIONS[preferred].col === col && deskOwner[preferred] == null) return preferred;
+    let i = freeIn(col);
+    if (i != null) return i;
+    for (const c of openColumns()) if ((i = freeIn(c)) != null) return i;
+    const seats = colSeats(col);
+    return freeDesk(null, seats[Math.floor(seats.length / 2)].index); // full: as close to the department as possible
+  }
+
+  /** Session leads keep their seat; new ones take an open column, then the last seats, leaving the first for departments. */
+  function leadDesk(preferred) {
+    if (!departments.length) return freeDesk(preferred, null);
+    if (preferred != null && preferred < STATIONS.length && deskOwner[preferred] == null) return preferred;
+    let i;
+    for (const c of openColumns()) if ((i = freeIn(c)) != null) return i;
+    const last = STATIONS.slice().sort((a, b) => b.rank - a.rank || b.col - a.col).find((s) => deskOwner[s.index] == null);
+    return last ? last.index : null;
+  }
+
+  function releaseLounge(actor) {
+    if (actor.lounge != null && loungeOwner[actor.lounge] === actor.id) loungeOwner[actor.lounge] = null;
+    actor.lounge = null;
+  }
+
+  /** Reserve a free lounge place (seats first). Returns its index or null. */
+  function claimLounge(actor, exclude) {
+    for (const tier of [0, 1, 2]) {
+      const pool = LOUNGE.map((_, i) => i).filter((i) => loungeOwner[i] == null && i !== exclude && loungeTier(i) === tier);
+      if (!pool.length) continue;
+      const i = pool[Math.floor(Math.random() * pool.length)];
+      releaseLounge(actor);
+      loungeOwner[i] = actor.id;
+      actor.lounge = i;
+      return i;
+    }
+    return null;
+  }
+
+  function claimSpot(actor, i) {
+    releaseLounge(actor);
+    loungeOwner[i] = actor.id;
+    actor.lounge = i;
+    return i;
+  }
+
+  /** Pick a free activity; an ongoing pool game or video game draws a second player. */
+  function claimActivity(actor) {
+    const free = LOUNGE.map((_, i) => i).filter((i) => LOUNGE[i].act && loungeOwner[i] == null);
+    if (!free.length) return null;
+    const joinable = free.filter((i) => (LOUNGE[i].act === 'pool' || LOUNGE[i].act === 'game') && playersAt(LOUNGE[i].act).length === 1);
+    const pool = joinable.length && Math.random() < 0.6 ? joinable : free;
+    return claimSpot(actor, pool[Math.floor(Math.random() * pool.length)]);
+  }
+
+  /** Actors settled at an activity of this kind. */
+  function playersAt(act) {
+    const out = [];
+    for (const a of actors.values()) if (!a.leaving && a.mode === 'lounge' && a.lounge != null && LOUNGE[a.lounge].act === act) out.push(a);
+    return out;
+  }
+
+  function releaseDesk(actor) {
+    if (actor.desk != null && deskOwner[actor.desk] === actor.id) deskOwner[actor.desk] = null;
+    actor.desk = null;
+  }
+
+  /** Roster agents get a desk when called, near the session that called them. */
+  function claimDeskNearParent(actor) {
+    if (actor.desk != null) return;
+    const parent = actor.parentId && actors.get(actor.parentId);
+    const desk = deptDesk(actor.dept, parent && parent.desk != null ? parent.desk : 0);
+    if (desk != null) {
+      deskOwner[desk] = actor.id;
+      actor.desk = desk;
+    }
+  }
+
+  function goToDesk(actor) {
+    actor.actUntil = 0;
+    if (actor.isRoster) claimDeskNearParent(actor);
+    if (actor.desk != null) {
+      releaseLounge(actor);
+      actor.go({ kind: 'desk' }, HURRY_SPEED);
+      return;
+    }
+    // Helpers without a free desk stand beside their parent's desk (or stay put if it has none).
+    const parent = actor.parentId && actors.get(actor.parentId);
+    if (parent && parent.desk != null) {
+      releaseLounge(actor);
+      actor.go({ kind: 'tile', tile: STATIONS[parent.desk].helperSpot, face: 'left' }, HURRY_SPEED);
+    }
+  }
+
+  function think(actor, t) {
+    if (actor.leaving) return;
+    const status = actor.view ? actor.view.status : 'starting';
+    if (status !== actor.lastStatus) {
+      if ((status === 'idle' || status === 'starting') && BUSY.has(actor.lastStatus)) {
+        actor.waveUntil = t + 1600;
+        actor.doneUntil = t + DONE_BUBBLE_MS;
+      }
+      if (!BUSY.has(status)) actor.idleSince = t;
+      actor.lastStatus = status;
+    }
+
+    const goal = actor.goal ? actor.goal.kind : null;
+    if (actor.wantsDesk) {
+      if (goal !== 'desk' && goal !== 'tile') goToDesk(actor);
+      return;
+    }
+
+    // Waiting for a call: relax in the lounge, now and then grab a coffee, a snack, a game.
+    if (goal === 'lounge') {
+      if (actor.mode !== 'lounge') return;
+      const place = LOUNGE[actor.lounge];
+      if (place.act) {
+        if (t < actor.actUntil) return;
+        if (place.act === 'coffee') actor.carry = { kind: 'mug', until: t + rand(60_000, 120_000) };
+        if (place.act === 'snack') actor.carry = { kind: 'snack', until: t + rand(30_000, 60_000) };
+        actor.actUntil = 0;
+        actor.nextShuffleAt = t + rand(15_000, 40_000);
+        if (claimLounge(actor, null) != null) actor.go({ kind: 'lounge' }, STROLL_SPEED);
+        return;
+      }
+      if (t > actor.nextShuffleAt) {
+        actor.nextShuffleAt = t + (actor.isRoster ? rand(18_000, 50_000) : rand(15_000, 40_000));
+        const r = Math.random();
+        if (r < 0.5 && claimActivity(actor) != null) actor.go({ kind: 'lounge' }, STROLL_SPEED);
+        else if (r < 0.62 && claimLounge(actor, actor.lounge) != null) actor.go({ kind: 'lounge' }, STROLL_SPEED);
+      }
+      return;
+    }
+    if (actor.mode === 'desk' && t - actor.idleSince < TO_LOUNGE_AFTER) return;
+    if (claimLounge(actor, null) != null) actor.go({ kind: 'lounge' }, STROLL_SPEED);
+    else if (goal !== 'desk' && actor.desk != null) actor.go({ kind: 'desk' }, STROLL_SPEED); // lounge is full
+  }
+
+  function subPalette(parentPalette, id) {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+    const n = S.PALETTES.length;
+    const p = Math.abs(h) % n;
+    return p === parentPalette ? (p + 1) % n : p;
+  }
+
+  /** Queue skill/rule flashes for events newer than the last one this actor showed. */
+  function queueEvents(actor, view) {
+    const evs = view.events || [];
+    const cutoff = Date.now() - 15_000;
+    for (const e of evs) if (e.at > actor.lastEventAt && e.at > cutoff) actor.flashQueue.push(e);
+    for (const e of evs) actor.lastEventAt = Math.max(actor.lastEventAt, e.at);
+    if (actor.flashQueue.length > 4) actor.flashQueue.splice(0, actor.flashQueue.length - 4);
+  }
+
+  /** Distinct look per roster agent: 8 base characters × 4 outfits, in roster order. */
+  const rosterPalette = (i) => ((i % S.PALETTES.length) + S.PALETTES.length * (Math.floor(i / S.PALETTES.length) % S.VARIANTS) + 3) % (S.PALETTES.length * S.VARIANTS);
+
+  function rosterIdleView(r) {
+    return { id: r.name, name: r.label, agentType: r.name, description: r.description, scope: r.scope, folder: r.folder, status: 'idle', activity: 'idle', icon: 'done', label: 'Waiting for a call' };
+  }
+
+  function syncActors(list) {
+    const wanted = new Map();
+    for (const a of list) wanted.set(a.id, { view: a, palette: a.palette, isSub: false });
+
+    // A subagent whose type is on the roster is played by that roster character;
+    // anything else (built-in agents, a second concurrent call) gets a helper.
+    const rosterDefs = new Map(roster.map((r, i) => [r.name, { ...r, palette: rosterPalette(i) }]));
+    const asSession = new Set(list.map((a) => a.agentType).filter(Boolean)); // launched with --agent: the session is the character
+    const busy = new Set();
+    for (const a of list) {
+      for (const s of a.subagents || []) {
+        const r = s.agentType && rosterDefs.get(s.agentType);
+        if (r && !busy.has(r.name) && !asSession.has(r.name)) {
+          busy.add(r.name);
+          wanted.set('roster:' + r.name, {
+            view: { ...s, name: r.label, description: r.description, scope: r.scope, folder: r.folder },
+            palette: r.palette,
+            dept: r.dept,
+            isRoster: true,
+            parentId: a.id,
+            parentName: a.name,
+          });
+        } else {
+          wanted.set(a.id + '/' + s.id, { view: s, palette: subPalette(a.palette, s.id), isSub: true, parentId: a.id, parentName: a.name });
+        }
+      }
+    }
+    for (const r of rosterDefs.values()) {
+      if (busy.has(r.name) || asSession.has(r.name)) continue;
+      wanted.set('roster:' + r.name, { view: rosterIdleView(r), palette: r.palette, dept: r.dept, isRoster: true, parentId: null, parentName: null });
+    }
+
+    for (const [id, actor] of actors) {
+      if (!wanted.has(id) && !actor.leaving) {
+        actor.leaving = true;
+        if (actor.desk != null && deskOwner[actor.desk] === actor.id) deskOwner[actor.desk] = null;
+        actor.desk = null;
+        releaseLounge(actor);
+        actor.go({ kind: 'door' }, STROLL_SPEED);
+      }
+    }
+
+    for (const [id, w] of wanted) {
+      let actor = actors.get(id);
+      if (!actor || actor.leaving) {
+        if (actor) actors.delete(id);
+        actor = new Actor(id, w.palette, w.isSub);
+        actor.isRoster = !!w.isRoster;
+        actor.dept = w.dept || null;
+        actor.parentId = w.parentId || null;
+        actor.view = w.view;
+        const parent = w.parentId ? actors.get(w.parentId) : null;
+        let desk = null;
+        if (w.isRoster) {
+          if (actor.wantsDesk) desk = deptDesk(actor.dept, parent && parent.desk != null ? parent.desk : 0);
+        } else if (w.isSub) {
+          desk = freeDesk(null, parent && parent.desk != null ? parent.desk : 0);
+        } else {
+          // A session started as a roster agent (--agent) sits with its department.
+          const d = deptOfType(w.view.agentType);
+          desk = d ? deptDesk(d.id, null, deskMemory[id]) : leadDesk(deskMemory[id]);
+        }
+        if (desk != null) {
+          deskOwner[desk] = id;
+          actor.desk = desk;
+          if (!w.isSub && !w.isRoster) {
+            deskMemory[id] = desk;
+            persist();
+          }
+        }
+        actors.set(id, actor);
+        if (firstSync || (w.isRoster && now() - bootAt < 4000)) {
+          // Reload: put everyone where they belong without a parade.
+          if (actor.wantsDesk && actor.desk != null) actor.placeAtDesk();
+          else if (claimLounge(actor, null) != null) actor.placeInLounge(actor.lounge);
+          else if (actor.desk != null) actor.placeAtDesk();
+          for (const e of w.view.events || []) actor.lastEventAt = Math.max(actor.lastEventAt, e.at);
+        } else if (parent && !w.isRoster) {
+          Object.assign(actor, { x: parent.x, y: parent.y, tile: parent.tile.slice(), alpha: 0 });
+        }
+        actor.lastStatus = w.view.status;
+      }
+      actor.view = w.view;
+      actor.palette = w.palette;
+      if (w.isRoster) actor.dept = w.dept || null;
+      actor.parentId = w.parentId || null;
+      actor.parentName = w.parentName;
+      if (!w.isSub) queueEvents(actor, w.view);
+    }
+    firstSync = false;
+  }
+
+  // ------------------------------------------------------------------ drawing
+
+  const canvas = document.getElementById('office');
+  const ctx = canvas.getContext('2d');
+  const world = document.createElement('canvas');
+  world.width = WORLD_W;
+  world.height = WORLD_H;
+  const wctx = world.getContext('2d');
+  const background = renderBackground();
+  const uiFont = getComputedStyle(document.body).fontFamily || 'system-ui, sans-serif';
+  const armchairRight = S.armchair();
+  const armchairLeft = (() => {
+    const c = document.createElement('canvas');
+    c.width = armchairRight.width;
+    c.height = armchairRight.height;
+    const g = c.getContext('2d');
+    g.translate(c.width, 0);
+    g.scale(-1, 1);
+    g.drawImage(armchairRight, 0, 0);
+    return c;
+  })();
+
+  let zoom = 1;
+  let offX = 0;
+  let offY = 0;
+  let dpr = 1;
+
+  function sprite(img, x, y, alpha) {
+    if (alpha != null && alpha < 1) wctx.globalAlpha = Math.max(0, alpha);
+    wctx.drawImage(img, Math.round(x) - 1, Math.round(y) - 1);
+    wctx.globalAlpha = 1;
+  }
+
+  function poseFor(actor, t) {
+    const v = actor.view || {};
+    const blinking = t > actor.blinkAt;
+    if (t > actor.blinkAt + 140) actor.blinkAt = t + rand(2200, 5200);
+    let eyes = blinking ? 'blink' : 'open';
+    if (actor.mode === 'walk') {
+      const stepLen = actor.speed > STROLL_SPEED ? 6 : 5;
+      return { dir: actor.dir, pose: 'walk', frame: Math.floor(actor.walked / stepLen) % 4, arms: 'side', eyes };
+    }
+    if (actor.mode === 'desk') {
+      let arms = 'rest';
+      if (t < actor.waveUntil) arms = 'wave';
+      else if (v.activity === 'type') arms = Math.floor(t / 160) % 2 ? 'typeA' : 'typeB';
+      else if (v.activity === 'read') {
+        arms = 'read';
+        if (!blinking) eyes = 'down';
+      }
+      return { dir: actor.desk != null ? STATIONS[actor.desk].face : 'down', pose: 'sit', frame: 0, arms, eyes };
+    }
+    if (actor.mode === 'lounge' && actor.lounge != null) {
+      const l = LOUNGE[actor.lounge];
+      return { dir: l.dir, pose: l.pose || 'stand', frame: 0, arms: 'side', eyes };
+    }
+    return { dir: actor.dir, pose: 'stand', frame: 0, arms: 'side', eyes };
+  }
+
+  // ------------------------------------------------------------------ MCP servers
+
+  const KNOWN_SERVER_COLORS = {
+    'azure-devops': '#3b8eea',
+    'chrome-devtools': '#f2c14e',
+    github: '#a371f7',
+    gitlab: '#fc6d26',
+    'claude-design': '#e07a5f',
+    'claude-artifacts': '#e07a5f',
+    'claude-vscode': '#3fa7d6',
+    slack: '#e01e5a',
+    atlassian: '#2684ff',
+    jira: '#2684ff',
+    linear: '#7b83eb',
+    notion: '#d9d9d9',
+    figma: '#a259ff',
+    postgres: '#4b8bbe',
+    'Claude Docs': '#d97757',
+    'Microsoft 365': '#2f7bd9',
+  };
+  const SERVER_COLORS = ['#3b8eea', '#f2c14e', '#36b979', '#e5584f', '#a56ee8', '#2fb3c4', '#f78c6b', '#ee6fa0'];
+
+  function serverColor(name) {
+    if (!name) return '#9aa3b4';
+    if (KNOWN_SERVER_COLORS[name]) return KNOWN_SERVER_COLORS[name];
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) | 0;
+    return SERVER_COLORS[Math.abs(h) % SERVER_COLORS.length];
+  }
+
+  /** MCP calls running right now, across all agents and subagents. */
+  function activeMcpCalls() {
+    const calls = [];
+    for (const actor of actors.values()) {
+      const v = actor.view;
+      if (!actor.leaving && v && v.status === 'tool' && v.server) {
+        calls.push({ server: v.server, tool: v.detail || '', who: actor.parentName ? `${actor.parentName} ↳ ${v.name}` : v.name });
+      }
+    }
+    return calls;
+  }
+
+  /** Every MCP server used by any agent in this office, with totals. */
+  function officeMcpUsage() {
+    const totals = new Map();
+    for (const a of agents) {
+      for (const m of a.mcp || []) {
+        const e = totals.get(m.server) || { server: m.server, count: 0, who: [] };
+        e.count += m.count;
+        e.who.push(a.name);
+        totals.set(m.server, e);
+      }
+    }
+    return [...totals.values()].sort((x, y) => y.count - x.count);
+  }
+
+  function bubbleFor(actor, t) {
+    const v = actor.view;
+    if (!v) return null;
+    if (v.status === 'permission') return { icon: 'alert', bounce: true };
+    if (v.status === 'question') return { icon: 'question', bounce: true };
+    if (actor.flash) return { icon: actor.flash.kind, bounce: true };
+    switch (v.status) {
+      case 'thinking':
+      case 'starting':
+        return { icon: 'think' };
+      case 'tool':
+        if (v.icon === 'mcp') return { icon: 'mcp', tint: serverColor(v.server) };
+        return { icon: v.icon || 'tool' };
+      case 'idle':
+        return t < actor.doneUntil && !actor.isSub ? { icon: 'done' } : null;
+    }
+    return null;
+  }
+
+  /** Sessions are the leads; roster agents and helpers work for them. */
+  const isLead = (actor) => !actor.isSub && !actor.isRoster;
+
+  function headTop(actor) {
+    return { x: Math.round(actor.x), y: Math.round(actor.y) - 24 - (isLead(actor) ? 5 : 0) };
+  }
+
+  /** The team currently working for a lead: called roster agents and helpers. */
+  const teamOf = (lead) => [...actors.values()].filter((a) => !a.leaving && a.parentId === lead.id);
+
+  function drawBubble(actor, t) {
+    const b = bubbleFor(actor, t);
+    if (!b) return;
+    const h = headTop(actor);
+    const dots = 1 + (Math.floor(t / 350) % 3);
+    const bob = b.bounce ? Math.round(Math.abs(Math.sin(t / 180)) * 3) : Math.round(Math.sin(t / 500));
+    sprite(S.bubble(b.icon, dots, b.tint), h.x - 6, h.y - 16 - bob, actor.alpha);
+  }
+
+  function stickerColor(name) {
+    let h = 0;
+    for (let i = 0; i < name.length; i++) h = (h * 33 + name.charCodeAt(i)) | 0;
+    return ['#ffd166', '#ef476f', '#06d6a0', '#4cc9f0', '#b388eb', '#f78c6b'][Math.abs(h) % 6];
+  }
+
+  function bookCount(rules) {
+    const n = rules ? rules.length : 0;
+    return n >= 10 ? 4 : n >= 6 ? 3 : n >= 3 ? 2 : n >= 1 ? 1 : 0;
+  }
+
+  function drawStation(st, t) {
+    const owner = deskOwner[st.index] != null ? actors.get(deskOwner[st.index]) : null;
+    const seated = owner && owner.mode === 'desk' && owner.desk === st.index ? owner : null;
+    const v = owner && owner.view;
+
+    if (seated && v && (v.status === 'permission' || v.status === 'question')) {
+      const a = 0.25 + 0.2 * Math.sin(t / 200);
+      wctx.fillStyle = v.status === 'permission' ? `rgba(255,196,64,${a})` : `rgba(120,200,255,${a})`;
+      wctx.fillRect(st.deskX - 3, st.sy * T - 10, 38, 44);
+    }
+
+    if (LAYOUT === 'cubicles') drawCubicleBack(st);
+    sprite(S.chair(), st.deskX + 8, st.deskTopY - 7);
+    sprite(S.desk(), st.deskX, st.deskTopY);
+    sprite(S.keyboard(), st.deskX + 10, st.deskTopY + 2);
+
+    // Rule books pile up as the agent loads more rules; otherwise a mug.
+    const books = owner && v && !owner.isSub ? bookCount(v.rules) : 0;
+    if (books) sprite(S.bookStack(books), st.deskX + 1, st.deskTopY + 2 - books * 3);
+    else sprite(S.mug(['#f5f1e6', '#4f86f7', '#e5584f', '#36b979'][st.index % 4]), st.deskX + 3, st.deskTopY - 1);
+
+    if (seated) {
+      wctx.save();
+      wctx.beginPath();
+      wctx.rect(0, 0, WORLD_W, st.deskTopY + 2);
+      wctx.clip();
+      sprite(S.character(seated.palette, poseFor(seated, t)), seated.x - 8, seated.y - 24, seated.alpha);
+      if (isLead(seated)) sprite(S.crown(), seated.x - 3, seated.y - 28, seated.alpha);
+      wctx.restore();
+    }
+
+    sprite(S.monitorBack(), st.deskX + 21, st.deskTopY - 9);
+    // One sticker per skill used, on the back of the monitor.
+    if (owner && v && v.skills && !owner.isSub) {
+      const spots = [[23, -7], [26, -7], [23, -4], [26, -4]];
+      v.skills.slice(0, 4).forEach((s, i) => {
+        wctx.fillStyle = stickerColor(s.name);
+        wctx.fillRect(st.deskX + spots[i][0], st.deskTopY + spots[i][1], 2, 2);
+      });
+    }
+    let led = '#4a5063';
+    if (owner && v) {
+      if (v.status === 'permission' || v.status === 'question') led = Math.floor(t / 250) % 2 ? '#ffc440' : '#6b5520';
+      else if (!BUSY.has(v.status)) led = '#7fb2ff';
+      else led = Math.floor(t / 700) % 2 ? '#5df08a' : '#3cc46a';
+    }
+    wctx.fillStyle = led;
+    wctx.fillRect(st.deskX + 29, st.deskTopY - 3, 1, 1);
+
+    // MCP hub: a little box in front of the monitor with one light per server used.
+    if (owner && v && v.mcp && v.mcp.length && !owner.isSub) {
+      const hx = st.deskX + 22;
+      const hy = st.deskTopY + 3;
+      wctx.fillStyle = '#1d1b2b';
+      wctx.fillRect(hx - 1, hy - 1, 11, 5);
+      wctx.fillStyle = '#2c2f3a';
+      wctx.fillRect(hx, hy, 9, 3);
+      wctx.fillStyle = '#3d4150';
+      wctx.fillRect(hx, hy, 9, 1);
+      v.mcp.slice(0, 4).forEach((m, i) => {
+        const col = serverColor(m.server);
+        const calling = v.status === 'tool' && v.server === m.server;
+        const on = !calling || Math.floor(t / 110 + i) % 2 === 0;
+        wctx.fillStyle = on ? col : S.shade(col, -0.6);
+        wctx.fillRect(hx + 1 + i * 2, hy + 1, 1, 1);
+      });
+    }
+    if (owner) {
+      const p = S.paletteFor(owner.palette);
+      wctx.fillStyle = S.shade(p.shirt, -0.25);
+      wctx.fillRect(st.deskX + 4, st.deskTopY + 9, 12, 4);
+      wctx.fillStyle = p.shirt;
+      wctx.fillRect(st.deskX + 5, st.deskTopY + 10, 10, 2);
+    }
+    if (LAYOUT === 'cubicles') drawCubicleSides(st);
+  }
+
+  function seatState(st) {
+    const owner = deskOwner[st.index] != null ? actors.get(deskOwner[st.index]) : null;
+    const seated = owner && owner.mode === 'desk' && owner.desk === st.index ? owner : null;
+    return { st, owner, seated, v: owner && owner.view };
+  }
+
+  function statusLed(v, t) {
+    if (!v) return '#4a5063';
+    if (v.status === 'permission' || v.status === 'question') return Math.floor(t / 250) % 2 ? '#ffc440' : '#6b5520';
+    if (!BUSY.has(v.status)) return '#7fb2ff';
+    return Math.floor(t / 700) % 2 ? '#5df08a' : '#3cc46a';
+  }
+
+  /** A back-row sitter's laptop screen faces you: it shows what the agent is up to. */
+  function drawLaptopScreen(x, y, s, t) {
+    wctx.fillStyle = '#2c2f3a';
+    wctx.fillRect(x, y, 10, 7);
+    const v = s.v;
+    let bg = '#3a4052';
+    if (v && s.seated) {
+      if (v.status === 'permission') bg = Math.floor(t / 250) % 2 ? '#ffc440' : '#8a6a1c';
+      else if (v.status === 'question') bg = Math.floor(t / 250) % 2 ? '#78c8ff' : '#2f5f86';
+      else if (BUSY.has(v.status)) bg = '#1f3b4a';
+      else bg = '#33507e';
+    }
+    wctx.fillStyle = bg;
+    wctx.fillRect(x + 1, y + 1, 8, 5);
+    if (v && s.seated && BUSY.has(v.status) && v.status !== 'permission' && v.status !== 'question') {
+      const scroll = Math.floor(t / 300);
+      for (let i = 0; i < 3; i++) {
+        const w = 2 + ((scroll + i * 3 + s.st.index) % 5);
+        wctx.fillStyle = i === 1 ? '#5df08a' : '#a9d6ff';
+        wctx.fillRect(x + 2, y + 2 + i * 1.5, Math.min(6, w), 1);
+      }
+    }
+  }
+
+  /** A team table with its four seats: front row (facing you), table, laptops, back row (backs to you). */
+  function drawPod(pod, t) {
+    const seats = pod.seats.map(seatState);
+    const front = seats.filter((s) => s.st.face === 'down');
+    const back = seats.filter((s) => s.st.face === 'up');
+    const dept = departments.find((d) => deptColumn.get(d.id) === pod.col);
+
+    for (const s of seats) {
+      if (s.seated && s.v && (s.v.status === 'permission' || s.v.status === 'question')) {
+        const a = 0.25 + 0.2 * Math.sin(t / 200);
+        wctx.fillStyle = s.v.status === 'permission' ? `rgba(255,196,64,${a})` : `rgba(120,200,255,${a})`;
+        wctx.fillRect(s.st.seat.x - 9, s.st.seat.y - 27, 18, 30);
+      }
+    }
+
+    for (const s of front) sprite(S.chair(), s.st.seat.x - 8, s.st.seat.y - 15);
+    for (const s of front) {
+      if (!s.seated) continue;
+      wctx.save();
+      wctx.beginPath();
+      wctx.rect(0, 0, WORLD_W, s.st.clipY);
+      wctx.clip();
+      sprite(S.character(s.seated.palette, poseFor(s.seated, t)), s.seated.x - 8, s.seated.y - 24, s.seated.alpha);
+      if (isLead(s.seated)) sprite(S.crown(), s.seated.x - 3, s.seated.y - 28, s.seated.alpha);
+      wctx.restore();
+    }
+
+    sprite(S.teamTable(), pod.x, pod.top);
+    // Divider down the middle in the department's colour.
+    wctx.fillStyle = dept ? dept.color : '#8a6a4a';
+    wctx.fillRect(pod.x + 3, pod.top + 5, 38, 1);
+    wctx.fillStyle = 'rgba(0,0,0,0.18)';
+    wctx.fillRect(pod.x + 3, pod.top + 6, 38, 1);
+
+    for (const s of front) {
+      const lx = s.st.seat.x - 5;
+      const ly = pod.top;
+      sprite(S.laptopBack(), lx, ly);
+      if (s.owner && s.v && s.v.skills && !s.owner.isSub) {
+        s.v.skills.slice(0, 3).forEach((k, i) => {
+          wctx.fillStyle = stickerColor(k.name);
+          wctx.fillRect(lx + 1 + i * 3, ly + 1, 2, 1);
+        });
+      }
+      wctx.fillStyle = statusLed(s.v, t);
+      wctx.fillRect(lx + 8, ly + 2, 1, 1);
+    }
+    for (const s of back) drawLaptopScreen(s.st.seat.x - 5, pod.top + 7, s, t);
+
+    // MCP lights: one per server, on the divider in front of the seat.
+    for (const s of seats) {
+      const v = s.v;
+      if (!s.owner || !v || !v.mcp || !v.mcp.length || s.owner.isSub) continue;
+      v.mcp.slice(0, 4).forEach((m, i) => {
+        const col = serverColor(m.server);
+        const calling = v.status === 'tool' && v.server === m.server;
+        const on = !calling || Math.floor(t / 110 + i) % 2 === 0;
+        wctx.fillStyle = on ? col : S.shade(col, -0.6);
+        wctx.fillRect(s.st.seat.x - 4 + i * 2, pod.top + (s.st.face === 'down' ? 5 : 6), 1, 1);
+      });
+    }
+
+    // Rule books pile up at the table's outer corners.
+    for (const s of seats) {
+      const books = s.owner && s.v && !s.owner.isSub ? bookCount(s.v.rules) : 0;
+      if (!books) continue;
+      const bx = s.st.side ? pod.x + 36 : pod.x;
+      const by = (s.st.face === 'down' ? pod.top + 4 : pod.top + 12) - books * 3;
+      sprite(S.bookStack(books), bx, by);
+    }
+
+    for (const s of back) {
+      if (s.seated) {
+        sprite(S.character(s.seated.palette, poseFor(s.seated, t)), s.seated.x - 8, s.seated.y - 24, s.seated.alpha);
+        if (isLead(s.seated)) sprite(S.crown(), s.seated.x - 3, s.seated.y - 28, s.seated.alpha);
+      }
+      // Empty chairs are tucked under the table; an occupied one is pulled out behind its sitter.
+      sprite(S.chairBack(), s.st.seat.x - 6, s.seated ? s.st.seat.y - 8 : pod.top + 19);
+    }
+  }
+
+  // ---- cubicles: fabric partition walls around each desk, trimmed in the department colour
+
+  const CUBE = { fabric: '#8b93a7', fabricD: '#737b90', frame: '#5d6479', cap: '#c3c8d4' };
+  const cubeTrim = (st) => {
+    const d = departments.find((x) => deptColumn.get(x.id) === st.col);
+    return d ? d.color : CUBE.cap;
+  };
+
+  /** Back wall, behind the sitter: shoulder height, so heads show above it. */
+  function drawCubicleBack(st) {
+    const x = st.deskX - 5;
+    const y = st.sy * T - 2;
+    const w = 42;
+    const h = st.deskTopY - y + 2;
+    wctx.fillStyle = CUBE.frame;
+    wctx.fillRect(x, y, w, h);
+    wctx.fillStyle = CUBE.fabric;
+    wctx.fillRect(x + 1, y + 2, w - 2, h - 2);
+    wctx.fillStyle = CUBE.fabricD;
+    for (let i = x + 3; i < x + w - 1; i += 4) wctx.fillRect(i, y + 3, 1, h - 4);
+    wctx.fillStyle = cubeTrim(st);
+    wctx.fillRect(x, y, w, 2);
+  }
+
+  /** Side walls, drawn over the desk's ends. */
+  function drawCubicleSides(st) {
+    const y = st.sy * T - 2;
+    const bottom = st.deskTopY + 20;
+    for (const x of [st.deskX - 5, st.deskX + 34]) {
+      wctx.fillStyle = CUBE.frame;
+      wctx.fillRect(x, y, 3, bottom - y);
+      wctx.fillStyle = CUBE.fabricD;
+      wctx.fillRect(x + 1, y + 2, 1, bottom - y - 3);
+      wctx.fillStyle = cubeTrim(st);
+      wctx.fillRect(x, y, 3, 2);
+    }
+  }
+
+  /** The rack idles with a slow green pulse and blinks in server colours while MCP calls run. */
+  function drawRack(t) {
+    sprite(S.serverRack(), RACK.x, RACK.y);
+    const calls = activeMcpCalls();
+    S.RACK_LIGHTS.forEach(([lx, ly], i) => {
+      let col;
+      if (calls.length) {
+        const c = calls[(i + Math.floor(t / 400)) % calls.length];
+        const on = (Math.floor(t / 90) + i * 7) % 3 !== 0;
+        col = on ? serverColor(c.server) : '#1a1c22';
+      } else {
+        col = Math.floor(t / 1400 + i * 0.37) % 2 ? '#2f8f55' : '#1f5c39';
+      }
+      wctx.fillStyle = col;
+      wctx.fillRect(RACK.x + lx, RACK.y + ly, 2, 1);
+      wctx.fillRect(RACK.x + lx + 3, RACK.y + ly, 1, 1);
+    });
+  }
+
+  // ---- lounge activities: TV game, pool, coffee steam, carried mugs
+
+  function drawTvScreen(t) {
+    const x = TV_POS.x + 2, y = TV_POS.y + 2, w = 40, h = 20;
+    const gamers = playersAt('game');
+    if (!gamers.length) {
+      wctx.fillStyle = '#0f1626';
+      wctx.fillRect(x, y, w, h);
+      wctx.fillStyle = '#e5584f';
+      wctx.fillRect(x + w - 3, y + h - 2, 1, 1);
+      return;
+    }
+    // A little racing game: sky, scrolling hills and road, one car per player.
+    wctx.save();
+    wctx.beginPath();
+    wctx.rect(x, y, w, h);
+    wctx.clip();
+    wctx.fillStyle = '#3b6fd8';
+    wctx.fillRect(x, y, w, h);
+    wctx.fillStyle = '#8fc7ff';
+    wctx.fillRect(x, y, w, 4);
+    const hill = (t / 90) % 20;
+    wctx.fillStyle = '#2f8f55';
+    for (let i = -1; i < 4; i++) wctx.fillRect(Math.round(x + i * 20 - hill), y + 9, 12, 3);
+    wctx.fillStyle = '#36a062';
+    wctx.fillRect(x, y + 12, w, 8);
+    wctx.fillStyle = '#4a4f5c';
+    wctx.fillRect(x, y + 14, w, 5);
+    wctx.fillStyle = '#f2c14e';
+    const dash = (t / 30) % 8;
+    for (let i = 0; i < 6; i++) wctx.fillRect(Math.round(x + i * 8 - dash), y + 16, 4, 1);
+    gamers.forEach((g, i) => {
+      const cx = x + 8 + i * 14 + Math.round(4 * Math.sin(t / 700 + i * 2));
+      wctx.fillStyle = S.paletteFor(g.palette).shirt;
+      wctx.fillRect(cx, y + 14 + (i % 2) * 2, 6, 2);
+      wctx.fillStyle = '#1a1c22';
+      wctx.fillRect(cx + 1, y + 16 + (i % 2) * 2, 1, 1);
+      wctx.fillRect(cx + 4, y + 16 + (i % 2) * 2, 1, 1);
+    });
+    wctx.fillStyle = 'rgba(255,255,255,0.08)';
+    wctx.fillRect(x, y, w, 1);
+    wctx.restore();
+  }
+
+  // Pool: a tiny physics toy. Players take turns; balls roll, bounce, drop into pockets.
+  const FELT = { x: POOL.x + S.POOL_FELT.x, y: POOL.y + S.POOL_FELT.y, w: S.POOL_FELT.w, h: S.POOL_FELT.h };
+  const BALL_COLORS = ['#f2c14e', '#4f86f7', '#e5584f', '#a56ee8', '#f2a33c', '#1a1c22'];
+  const POCKETS = [[0, 0], [0.5, 0], [1, 0], [0, 1], [0.5, 1], [1, 1]].map(([fx, fy]) => [FELT.x + fx * FELT.w, FELT.y + fy * FELT.h]);
+  const pool = { balls: [], cue: null, turn: 0, nextShotAt: 0, lastT: 0 };
+  function rackBalls() {
+    const cy = FELT.y + FELT.h / 2;
+    pool.balls = [{ x: FELT.x + 8, y: cy, vx: 0, vy: 0, c: '#f5f1e6', cueBall: true }];
+    let k = 0;
+    for (let col = 0; col < 3; col++) {
+      for (let r = 0; r <= col; r++) pool.balls.push({ x: FELT.x + 26 + col * 2.4, y: cy + (r - col / 2) * 2.6, vx: 0, vy: 0, c: BALL_COLORS[k++] });
+    }
+  }
+  rackBalls();
+
+  function poolStep(t) {
+    const dt = Math.min(0.05, pool.lastT ? (t - pool.lastT) / 1000 : 0);
+    pool.lastT = t;
+    const balls = pool.balls;
+    const decay = Math.pow(0.3, dt);
+    for (const b of balls) {
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.vx *= decay;
+      b.vy *= decay;
+      if (Math.hypot(b.vx, b.vy) < 2) b.vx = b.vy = 0;
+      if (b.x < FELT.x + 1) (b.x = FELT.x + 1), (b.vx = Math.abs(b.vx) * 0.8);
+      if (b.x > FELT.x + FELT.w - 1) (b.x = FELT.x + FELT.w - 1), (b.vx = -Math.abs(b.vx) * 0.8);
+      if (b.y < FELT.y + 1) (b.y = FELT.y + 1), (b.vy = Math.abs(b.vy) * 0.8);
+      if (b.y > FELT.y + FELT.h - 1) (b.y = FELT.y + FELT.h - 1), (b.vy = -Math.abs(b.vy) * 0.8);
+    }
+    for (let i = 0; i < balls.length; i++) {
+      for (let j = i + 1; j < balls.length; j++) {
+        const a = balls[i], b = balls[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d = Math.hypot(dx, dy);
+        if (d > 0 && d < 2.4) {
+          const nx = dx / d, ny = dy / d;
+          const rel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
+          if (rel > 0) {
+            a.vx -= rel * nx; a.vy -= rel * ny;
+            b.vx += rel * nx; b.vy += rel * ny;
+          }
+          const push = (2.4 - d) / 2;
+          a.x -= nx * push; a.y -= ny * push;
+          b.x += nx * push; b.y += ny * push;
+        }
+      }
+    }
+    pool.balls = balls.filter((b) => {
+      if (!POCKETS.some(([px, py]) => Math.hypot(b.x - px, b.y - py) < 2.6)) return true;
+      if (b.cueBall) Object.assign(b, { x: FELT.x + 8, y: FELT.y + FELT.h / 2, vx: 0, vy: 0 });
+      return !!b.cueBall;
+    });
+    if (pool.balls.length <= 1) rackBalls();
+
+    const players = playersAt('pool');
+    const moving = pool.balls.some((b) => b.vx || b.vy);
+    if (pool.cue) {
+      if (t >= pool.cue.end) {
+        const cb = pool.balls.find((b) => b.cueBall);
+        if (cb) {
+          const speed = rand(70, 130);
+          cb.vx = pool.cue.dx * speed;
+          cb.vy = pool.cue.dy * speed;
+        }
+        pool.cue = null;
+        pool.nextShotAt = t + rand(1800, 3500);
+      }
+    } else if (players.length && !moving && t > pool.nextShotAt) {
+      const cb = pool.balls.find((b) => b.cueBall);
+      const targets = pool.balls.filter((b) => !b.cueBall);
+      if (cb && targets.length) {
+        const tg = targets[Math.floor(Math.random() * targets.length)];
+        const d = Math.hypot(tg.x - cb.x, tg.y - cb.y) || 1;
+        pool.cue = { shooter: players[pool.turn++ % players.length], dx: (tg.x - cb.x) / d, dy: (tg.y - cb.y) / d, start: t, end: t + 800 };
+      }
+    }
+  }
+
+  function drawPool(t) {
+    poolStep(t);
+    sprite(S.poolTable(), POOL.x, POOL.y);
+    for (const b of pool.balls) {
+      wctx.fillStyle = b.c;
+      wctx.fillRect(Math.round(b.x) - 1, Math.round(b.y) - 1, 2, 2);
+    }
+    const cue = pool.cue;
+    const cb = pool.balls.find((b) => b.cueBall);
+    if (cue && cb) {
+      const phase = (t - cue.start) / (cue.end - cue.start);
+      const pull = phase < 0.75 ? (phase / 0.75) * 5 : (1 - phase) * 20;
+      for (let i = 0; i < 16; i++) {
+        const d = 2 + pull + i;
+        wctx.fillStyle = i < 2 ? '#f5f1e6' : i < 12 ? '#c9a36a' : '#5a3d29';
+        wctx.fillRect(Math.round(cb.x - cue.dx * d), Math.round(cb.y - cue.dy * d), 1, 1);
+      }
+    }
+  }
+
+  /** Arcade cabinet: attract mode when nobody plays, a little shooter game when someone does. */
+  function drawArcade(cab, i, t) {
+    sprite(S.arcadeCabinet(cab.color), cab.x, cab.y);
+    const sc = S.ARCADE_SCREEN;
+    const x = cab.x + sc.x, y = cab.y + sc.y;
+    const player = playersAt('arcade').find((a) => LOUNGE[a.lounge].cabinet === i);
+    if (!player) {
+      const hue = ['#3b2a6b', '#2a3f6b', '#2a6b55', '#6b2a4a'][Math.floor(t / 900 + i) % 4];
+      wctx.fillStyle = hue;
+      wctx.fillRect(x, y, sc.w, sc.h);
+      wctx.fillStyle = '#f2c14e';
+      if (Math.floor(t / 500) % 2) wctx.fillRect(x + 3, y + 3, 4, 1);
+      return;
+    }
+    wctx.fillStyle = '#0b0e18';
+    wctx.fillRect(x, y, sc.w, sc.h);
+    // falling invaders and a ship that follows them
+    for (let k = 0; k < 4; k++) {
+      const ix = x + ((k * 3 + Math.floor(t / 400)) % sc.w);
+      const iy = y + ((Math.floor(t / 250) + k * 2) % (sc.h - 2));
+      wctx.fillStyle = ['#36b979', '#ee6fa0', '#f2c14e', '#4f86f7'][k];
+      wctx.fillRect(ix, iy, 1, 1);
+    }
+    const ship = x + Math.round((Math.sin(t / 300 + i) + 1) * 0.5 * (sc.w - 3));
+    wctx.fillStyle = '#e9edf2';
+    wctx.fillRect(ship, y + sc.h - 1, 3, 1);
+    wctx.fillRect(ship + 1, y + sc.h - 2, 1, 1);
+    if (Math.floor(t / 180) % 3 === 0) {
+      wctx.fillStyle = '#ffd66b';
+      wctx.fillRect(ship + 1, y + sc.h - 4, 1, 1);
+    }
+  }
+
+  /** Steam and a blinking light while someone is making coffee. */
+  function drawCoffeeSteam(machine, x, y, t) {
+    const brewing = playersAt('coffee').some((a) => LOUNGE[a.lounge].machine === machine && t - a.actStart < 5000);
+    wctx.fillStyle = brewing && Math.floor(t / 250) % 2 ? '#7dff9a' : '#2f6b44';
+    wctx.fillRect(x + 6, y + 5, 2, 1);
+    if (!brewing) return;
+    wctx.fillStyle = 'rgba(255,255,255,0.75)';
+    for (let i = 0; i < 3; i++) {
+      const k = ((t / 400 + i / 3) % 1);
+      wctx.fillRect(Math.round(x + 7 + Math.sin(k * 6 + i) * 1.5), Math.round(y - 2 - k * 8), 1, 1);
+    }
+  }
+
+  function drawCarry(actor, t) {
+    const c = actor.carry;
+    if (!c || t > c.until || actor.mode === 'desk') return;
+    const pose = poseFor(actor, t);
+    if (pose.dir === 'up') return;
+    const hx = pose.dir === 'left' ? actor.x - 7 : actor.x + 4;
+    const hy = actor.y - 10;
+    if (c.kind === 'mug') {
+      wctx.fillStyle = '#f5f1e6';
+      wctx.fillRect(Math.round(hx), Math.round(hy), 3, 3);
+      wctx.fillStyle = '#6b4a32';
+      wctx.fillRect(Math.round(hx), Math.round(hy), 3, 1);
+    } else {
+      wctx.fillStyle = '#ee6fa0';
+      wctx.fillRect(Math.round(hx), Math.round(hy - 1), 2, 4);
+      wctx.fillStyle = '#f2c14e';
+      wctx.fillRect(Math.round(hx), Math.round(hy), 2, 1);
+    }
+  }
+
+  /** Department zones: a tinted, dashed-edged patch of floor under each desk column and a plaque on the wall. */
+  const ZONE_W = 52;
+  const zoneX = (col) => colX(col) - 10;
+  const PLAQUE = { y: 32, h: 10, w: 48 };
+  const plaqueX = (col) => zoneX(col) + (ZONE_W - PLAQUE.w) / 2;
+
+  function drawDepartments() {
+    const y0 = WALL_H + 3;
+    const y1 = WORLD_H - 5;
+    for (const d of departments) {
+      const col = deptColumn.get(d.id);
+      const x0 = zoneX(col);
+      wctx.fillStyle = d.color;
+      wctx.globalAlpha = 0.13;
+      wctx.fillRect(x0, y0, ZONE_W, y1 - y0);
+      wctx.globalAlpha = 0.55;
+      for (let x = x0; x < x0 + ZONE_W; x += 4) {
+        wctx.fillRect(x, y0, 2, 1);
+        wctx.fillRect(x, y1 - 1, 2, 1);
+      }
+      for (let y = y0; y < y1; y += 4) {
+        wctx.fillRect(x0, y, 1, 2);
+        wctx.fillRect(x0 + ZONE_W - 1, y, 1, 2);
+      }
+      // wall plaque: dark plate, coloured rim and screws (the name is drawn crisp in screen space)
+      const px = plaqueX(col);
+      const hover = plaqueHover === d.id;
+      wctx.globalAlpha = 1;
+      wctx.fillStyle = 'rgba(0,0,0,0.25)';
+      wctx.fillRect(px + 1, PLAQUE.y + 1, PLAQUE.w, PLAQUE.h);
+      wctx.fillStyle = d.color;
+      wctx.fillRect(px, PLAQUE.y, PLAQUE.w, PLAQUE.h);
+      wctx.fillStyle = hover ? '#3a3550' : '#2c2838';
+      wctx.fillRect(px + 1, PLAQUE.y + 1, PLAQUE.w - 2, PLAQUE.h - 2);
+      wctx.fillStyle = d.color;
+      wctx.fillRect(px + 2, PLAQUE.y + 2, 2, PLAQUE.h - 4);
+    }
+    wctx.globalAlpha = 1;
+  }
+
+  function drawDepartmentNames() {
+    for (const d of departments) {
+      const col = deptColumn.get(d.id);
+      const px = plaqueX(col);
+      const a = screenOf(px + 5, PLAQUE.y + 1);
+      const b = screenOf(px + PLAQUE.w - 2, PLAQUE.y + PLAQUE.h - 1);
+      const maxW = b.x - a.x - 2 * dpr;
+      let size = Math.floor((b.y - a.y) * 0.78);
+      const min = Math.max(6 * dpr, Math.floor((b.y - a.y) * 0.45));
+      const font = (n) => `700 ${n}px ${uiFont}`;
+      ctx.font = font(size);
+      while (size > min && ctx.measureText(d.name).width > maxW) ctx.font = font(--size);
+      let text = d.name;
+      while (text.length > 1 && ctx.measureText(text).width > maxW) text = text.slice(0, -2) + '…';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = plaqueHover === d.id ? '#ffffff' : '#ece8f4';
+      ctx.fillText(text, (a.x + b.x) / 2, (a.y + b.y) / 2 + size * 0.06);
+    }
+  }
+
+  function overPlaque(wp) {
+    if (wp.y < PLAQUE.y || wp.y > PLAQUE.y + PLAQUE.h) return null;
+    for (const d of departments) {
+      const px = plaqueX(deptColumn.get(d.id));
+      if (wp.x >= px && wp.x <= px + PLAQUE.w) return d;
+    }
+    return null;
+  }
+
+  function showPlaqueTip(d, e) {
+    const byType = new Map();
+    for (const a of actors.values()) if (a.isRoster && !a.leaving && a.view) byType.set(a.view.agentType, a);
+    const rows = d.members
+      .map((name) => {
+        const r = roster.find((x) => x.name === name);
+        const a = byType.get(name);
+        const working = a && a.parentId;
+        return `<div class="dept-row${working ? ' busy' : ''}"><i style="background:${working ? d.color : 'transparent'};border-color:${d.color}"></i>${escapeHtml(r ? r.label : name)}${working ? ` <span>working for ★ ${escapeHtml(a.parentName || '')}</span>` : ''}</div>`;
+      })
+      .join('');
+    const busy = d.members.filter((n) => byType.get(n) && byType.get(n).parentId).length;
+    tip.innerHTML = `<div class="tip-title"><span class="dept-dot" style="background:${d.color}"></span>${escapeHtml(d.name)}</div>
+      <div class="tip-sub">${d.members.length} agent${d.members.length === 1 ? '' : 's'} · ${busy ? busy + ' working' : 'all in the lounge'}</div>
+      <div class="tip-sec">${rows}</div>
+      <div class="tip-hint">Called agents sit at this column's desks</div>`;
+    placeTip(e);
+  }
+
+  function drawWorld(t) {
+    wctx.drawImage(background, 0, 0);
+    drawDepartments();
+    drawTvScreen(t);
+
+    const items = [];
+    if (DESKY) for (const st of STATIONS) items.push({ y: st.deskTopY + 22, draw: () => drawStation(st, t) });
+    else for (const pod of PODS) items.push({ y: pod.top + 34, draw: () => drawPod(pod, t) });
+    items.push({ y: SOFA_TOP.y + 22, draw: () => sprite(S.sofaDown(), SOFA_TOP.x, SOFA_TOP.y) });
+    items.push({ y: SOFA_BOTTOM.y + 20, draw: () => sprite(S.sofaUp(), SOFA_BOTTOM.x, SOFA_BOTTOM.y) });
+    items.push({ y: ARM_LEFT.y, draw: () => sprite(armchairRight, ARM_LEFT.x, ARM_LEFT.y) });
+    items.push({ y: ARM_RIGHT.y, draw: () => sprite(armchairLeft, ARM_RIGHT.x, ARM_RIGHT.y) });
+    items.push({ y: TABLE.y + 14, draw: () => sprite(S.loungeTable(), TABLE.x, TABLE.y) });
+    items.push({ y: WORLD_H, draw: () => { sprite(S.kitchenCounter(), KITCHEN.x, KITCHEN.y); drawCoffeeSteam('kitchen', KITCHEN.x + 2, KITCHEN.y, t); } });
+    items.push({ y: WORLD_H, draw: () => sprite(S.waterCooler(), COOLER.x, COOLER.y) });
+    items.push({ y: RACK.y + RACK.h, draw: () => drawRack(t) });
+    items.push({ y: 4 * T, draw: () => { sprite(S.coffeeBar(), COFFEE_BAR.x, COFFEE_BAR.y); drawCoffeeSteam('bar', COFFEE_BAR.x + 2, COFFEE_BAR.y, t); } });
+    items.push({ y: 4 * T, draw: () => sprite(S.tvStand(), TV_STAND.x, TV_STAND.y) });
+    items.push({ y: 4 * T, draw: () => sprite(S.vendingMachine(), VENDING.x, VENDING.y) });
+    ARCADES.forEach((cab, i) => items.push({ y: 4 * T, draw: () => drawArcade(cab, i, t) }));
+    items.push({ y: POOL.y + POOL.h, draw: () => drawPool(t) });
+    for (const spot of ACTIVITY_SPOTS) {
+      if (spot.bag) items.push({ y: spot.sortY + 0.5, draw: () => sprite(S.beanBag(spot.bag), spot.pos.x - 8, spot.pos.y - 5) });
+    }
+    for (const p of PLANTS) {
+      items.push({ y: (p.tile[1] + 1) * T, draw: () => sprite(S.plant(p.kind), p.tile[0] * T + 1, (p.tile[1] + 1) * T - 22) });
+    }
+
+    for (const actor of actors.values()) {
+      if (actor.mode === 'desk') continue; // drawn by its station
+      const place = actor.mode === 'lounge' && actor.lounge != null ? LOUNGE[actor.lounge] : null;
+      const y = place && place.sortY != null ? place.sortY : actor.y;
+      const shadow = !place || !(place.seat || place.pose);
+      items.push({
+        y,
+        draw: () => {
+          if (shadow) {
+            wctx.fillStyle = `rgba(0,0,0,${0.22 * actor.alpha})`;
+            wctx.fillRect(Math.round(actor.x) - 5, Math.round(actor.y) - 1, 10, 2);
+          }
+          // Gamers bounce a little on their bean bags.
+          const bob = place && place.act === 'game' && Math.floor(t / 260 + (actor.palette % 3)) % 4 === 0 ? 1 : 0;
+          sprite(S.character(actor.palette, poseFor(actor, t)), actor.x - 8, actor.y - 24 - bob, actor.alpha);
+          if (isLead(actor)) sprite(S.crown(), actor.x - 3, actor.y - 28 - bob, actor.alpha);
+          drawCarry(actor, t);
+        },
+      });
+    }
+    items.sort((a, b) => a.y - b.y);
+    for (const it of items) it.draw();
+  }
+
+  /** Bubbles go on a second pass, above the wall sign and department plaque names. */
+  function drawBubbles(t) {
+    wctx.clearRect(0, 0, WORLD_W, WORLD_H);
+    for (const actor of actors.values()) if (!actor.leaving) drawBubble(actor, t);
+  }
+
+  function screenOf(wx, wy) {
+    return { x: offX + wx * zoom, y: offY + wy * zoom };
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function pill(text, cx, y, fontPx, bg, fg, alpha, border) {
+    const w = ctx.measureText(text).width + 8 * dpr;
+    const h = fontPx + 4 * dpr;
+    const x = Math.max(w / 2 + 2, Math.min(canvas.width - w / 2 - 2, cx));
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.fillStyle = bg;
+    roundRect(ctx, x - w / 2, y, w, h, 3 * dpr);
+    ctx.fill();
+    if (border) {
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.stroke();
+    }
+    ctx.fillStyle = fg;
+    ctx.fillText(text, x, y + 2 * dpr);
+    ctx.globalAlpha = 1;
+  }
+
+  const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+  /** The office name on the wall sign, fitted to the plate and drawn crisp in screen space. */
+  function drawOfficeName() {
+    if (!officeName) return;
+    const a = screenOf(SIGN.x + 4, SIGN.y + 4);
+    const b = screenOf(SIGN.x + SIGN.w - 4, SIGN.y + SIGN.h - 4);
+    const maxW = b.x - a.x - 2 * dpr;
+    let px = Math.floor((b.y - a.y) * 0.8);
+    const minPx = Math.max(6 * dpr, Math.floor((b.y - a.y) * 0.45));
+    const font = (n) => `700 ${n}px ${uiFont}`;
+    ctx.font = font(px);
+    while (px > minPx && ctx.measureText(officeName).width > maxW) ctx.font = font(--px);
+    let text = officeName;
+    while (text.length > 1 && ctx.measureText(text).width > maxW) text = text.slice(0, -2) + '…';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2 + px * 0.06;
+    ctx.fillText(text, cx + Math.max(1, zoom / 3), cy + Math.max(1, zoom / 3));
+    ctx.fillStyle = signHover ? '#fff2c2' : '#f0d78a';
+    ctx.fillText(text, cx, cy);
+  }
+
+  let signHover = false;
+  function overSign(wp) {
+    return wp.x >= SIGN.x && wp.x <= SIGN.x + SIGN.w && wp.y >= SIGN.y && wp.y <= SIGN.y + SIGN.h;
+  }
+
+  function drawLabels(t) {
+    const fontPx = Math.round(Math.max(9, Math.min(12, (zoom * 3.2) / dpr)) * dpr);
+    ctx.font = `600 ${fontPx}px ${uiFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (const actor of actors.values()) {
+      if (actor.leaving || !actor.view) continue;
+      if (actor.isSub && actor.mode !== 'desk') continue;
+      let wx = actor.x;
+      let wy = actor.y + 3;
+      let anchor = 'center';
+      if (actor.mode === 'desk' && actor.desk != null) {
+        const st = STATIONS[actor.desk];
+        wx = st.label.x;
+        wy = st.label.y;
+        anchor = st.label.anchor;
+      } else if (actor.mode === 'lounge' && actor.lounge != null && actor.lounge < 6 && actor.lounge % 3 === 1) {
+        wy += 9; // middle sofa seat: stagger so three names side by side don't overlap
+      }
+      const s = actor.view.status;
+      const waiting = actor.isRoster && !actor.parentId;
+      let bg = s === 'permission' ? 'rgba(255,196,64,0.95)' : s === 'question' ? 'rgba(120,200,255,0.95)' : 'rgba(24,22,34,0.78)';
+      let fg = s === 'permission' || s === 'question' ? '#1a1406' : '#f4f1ea';
+      if (waiting) {
+        bg = 'rgba(24,22,34,0.55)';
+        fg = '#cfd3e6';
+      }
+      const p = screenOf(wx, wy);
+      const text = actor.isSub ? '↳ ' + actor.view.name : actor.view.name;
+      const dept = actor.isRoster ? deptById(actor.dept) : null;
+      if (anchor !== 'center') {
+        // Team-table seat: two tags side by side, so smaller ones pushed outwards from the table's middle.
+        const small = Math.max(8 * dpr, Math.round(fontPx * 0.85));
+        ctx.font = `600 ${small}px ${uiFont}`;
+        const label = (isLead(actor) ? '★ ' : '') + trunc(text, 14);
+        const half = (ctx.measureText(label).width + 8 * dpr) / 2;
+        const cx = anchor === 'right' ? p.x - half : p.x + half;
+        const attention = s === 'permission' || s === 'question';
+        const border = attention ? null : isLead(actor) ? '#f2c14e' : dept ? dept.color : null;
+        pill(label, cx, p.y, small, bg, fg, actor.alpha, border);
+        ctx.font = `600 ${fontPx}px ${uiFont}`;
+      } else if (waiting && actor.mode === 'lounge') {
+        // Agents waiting for a call get smaller, quieter tags: the lounge can hold dozens.
+        const small = Math.max(8 * dpr, Math.round(fontPx * 0.85));
+        ctx.font = `600 ${small}px ${uiFont}`;
+        pill(trunc(text, 15), p.x, p.y, small, bg, fg, actor.alpha, dept ? dept.color + '99' : null);
+        ctx.font = `600 ${fontPx}px ${uiFont}`;
+      } else if (isLead(actor)) {
+        pill('★ ' + trunc(text, 22), p.x, p.y, fontPx, bg, fg, actor.alpha, s === 'permission' || s === 'question' ? null : '#f2c14e');
+      } else {
+        pill(trunc(text, 22), p.x, p.y, fontPx, bg, fg, actor.alpha, dept && s !== 'permission' && s !== 'question' ? dept.color : null);
+      }
+    }
+    // Skill / rule flash tags above heads.
+    for (const actor of actors.values()) {
+      if (!actor.flash || actor.leaving) continue;
+      const f = actor.flash;
+      const h = headTop(actor);
+      const p = screenOf(h.x, h.y - 18);
+      const label = (f.kind === 'skill' ? '✦ ' : '§ ') + trunc(f.name.split(':').pop(), 26);
+      const bg = f.kind === 'skill' ? 'rgba(255,214,102,0.96)' : 'rgba(205,180,255,0.96)';
+      pill(label, p.x, p.y - fontPx - 6 * dpr, fontPx, bg, '#1d1530', Math.min(1, (f.until - t) / 400));
+    }
+  }
+
+  // ------------------------------------------------------------------ layout & zoom
+
+  const stage = document.getElementById('stage');
+
+  function fitZoom(cw, ch) {
+    // Whole-number zoom keeps pixels perfectly even; below 4x, quarter steps fill a small panel better.
+    const z = Math.min(cw / WORLD_W, ch / WORLD_H);
+    if (z >= 4) return Math.floor(z);
+    return Math.max(0.25, Math.floor(z * 4) / 4);
+  }
+
+  function layout() {
+    dpr = window.devicePixelRatio || 1;
+    const cw = Math.max(1, Math.floor(stage.clientWidth * dpr));
+    const ch = Math.max(1, Math.floor(stage.clientHeight * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    zoom = userZoom ? Math.max(0.25, userZoom) : fitZoom(cw, ch);
+    const ww = WORLD_W * zoom;
+    const wh = WORLD_H * zoom;
+    const maxPanX = Math.max(0, (ww - cw) / 2);
+    const maxPanY = Math.max(0, (wh - ch) / 2);
+    pan.x = Math.max(-maxPanX, Math.min(maxPanX, pan.x));
+    pan.y = Math.max(-maxPanY, Math.min(maxPanY, pan.y));
+    offX = Math.round((cw - ww) / 2 + pan.x);
+    offY = Math.round((ch - wh) / 2 + pan.y);
+  }
+
+  function setZoom(z) {
+    userZoom = z;
+    if (!z) pan = { x: 0, y: 0 };
+    persist();
+  }
+
+  document.getElementById('zoomIn').onclick = () => setZoom(Math.min(10, zoom >= 1 ? Math.floor(zoom) + 1 : Math.min(1, zoom + 0.25)));
+  document.getElementById('zoomOut').onclick = () => setZoom(zoom > 1 ? Math.ceil(zoom) - 1 : Math.max(0.25, zoom - 0.25));
+  document.getElementById('zoomFit').onclick = () => setZoom(0);
+  stage.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      document.getElementById(e.deltaY < 0 ? 'zoomIn' : 'zoomOut').click();
+    },
+    { passive: false },
+  );
+
+  // ------------------------------------------------------------------ interaction
+
+  const tip = document.getElementById('tip');
+  let drag = null;
+
+  function worldFromEvent(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) * dpr - offX) / zoom, y: ((e.clientY - r.top) * dpr - offY) / zoom };
+  }
+
+  function hitTest(wp) {
+    let best = null;
+    for (const actor of actors.values()) {
+      if (actor.leaving) continue;
+      let x0 = actor.x - 8, y0 = actor.y - 26, x1 = actor.x + 8, y1 = actor.y;
+      if (actor.mode === 'desk' && actor.desk != null) {
+        const h = STATIONS[actor.desk].hit;
+        x0 = h.x0;
+        x1 = h.x1;
+        y1 = h.y1;
+        if (h.y0 != null) y0 = h.y0;
+      }
+      if (wp.x >= x0 && wp.x <= x1 && wp.y >= y0 && wp.y <= y1 && (!best || actor.y > best.y)) best = actor;
+    }
+    return best;
+  }
+
+  function fmtTokens(n) {
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0) + 'M';
+    if (n >= 1000) return Math.round(n / 1000) + 'k';
+    return String(n);
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  }
+
+  function contextBar(a) {
+    if (!a.contextMax) return '';
+    const pct = Math.min(100, Math.round((a.contextUsed / a.contextMax) * 100));
+    const cls = pct >= 85 ? 'hot' : pct >= 60 ? 'warm' : '';
+    return `<div class="ctx"><div class="ctx-bar ${cls}"><i style="width:${pct}%"></i></div><span>${fmtTokens(a.contextUsed)} / ${fmtTokens(a.contextMax)} context (${pct}%)</span></div>`;
+  }
+
+  function listSection(title, items, render, max) {
+    if (!items || !items.length) return '';
+    const more = items.length > max ? `<span class="tip-more">+${items.length - max} more</span>` : '';
+    return `<div class="tip-sec"><div class="tip-h">${title}</div><div class="tags">${items.slice(0, max).map(render).join('')}${more}</div></div>`;
+  }
+
+  function skillsAndRules(v) {
+    const skills = listSection(
+      'Skills used',
+      v.skills,
+      (s) =>
+        `<span class="tag skill" title="${escapeHtml(s.name)}"><i style="background:${stickerColor(s.name)}"></i>${escapeHtml(s.name.split(':').pop())}${s.count > 1 ? ` ×${s.count}` : ''}</span>`,
+      8,
+    );
+    const rules = listSection(
+      `Rules &amp; instructions loaded (${(v.rules || []).length})`,
+      v.rules,
+      (r) => `<span class="tag rule kind-${escapeHtml(r.kind)}" title="${escapeHtml(r.path)}">${escapeHtml(r.name)}</span>`,
+      8,
+    );
+    const mcp = listSection(
+      'MCP servers used',
+      v.mcp,
+      (m) =>
+        `<span class="tag mcp" title="last: ${escapeHtml(m.lastTool.replace(/_/g, ' '))}"><i style="background:${serverColor(m.server)}"></i>${escapeHtml(m.server)} ×${m.count}<em>${escapeHtml(m.lastTool.replace(/_/g, ' '))}</em></span>`,
+      6,
+    );
+    return skills + mcp + rules;
+  }
+
+  function placeTip(e) {
+    tip.hidden = false;
+    const r = stage.getBoundingClientRect();
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let x = e.clientX - r.left + 14;
+    let y = e.clientY - r.top + 14;
+    if (x + tw > r.width - 4) x = Math.max(4, e.clientX - r.left - tw - 10);
+    if (y + th > r.height - 4) y = Math.max(4, e.clientY - r.top - th - 10);
+    tip.style.left = x + 'px';
+    tip.style.top = y + 'px';
+  }
+
+  function overRack(wp) {
+    return wp.x >= RACK.x - 1 && wp.x <= RACK.x + RACK.w + 1 && wp.y >= RACK.y && wp.y <= RACK.y + RACK.h;
+  }
+
+  function showRackTip(e) {
+    const calls = activeMcpCalls();
+    const usage = officeMcpUsage();
+    const live = calls.length
+      ? `<div class="tip-sec"><div class="tip-h">Calling now</div>${calls
+          .map(
+            (c) =>
+              `<div class="rack-row"><i style="background:${serverColor(c.server)}"></i><b>${escapeHtml(c.server)}</b> · ${escapeHtml(c.tool)} <span>${escapeHtml(c.who)}</span></div>`,
+          )
+          .join('')}</div>`
+      : '<div class="tip-status idle">No MCP calls right now</div>';
+    const totals = listSection(
+      'Used in this office',
+      usage,
+      (m) =>
+        `<span class="tag mcp" title="${escapeHtml(m.who.join(', '))}"><i style="background:${serverColor(m.server)}"></i>${escapeHtml(m.server)} ×${m.count}</span>`,
+      10,
+    );
+    tip.innerHTML = `<div class="tip-title">MCP server rack</div>${live}${totals}`;
+    placeTip(e);
+  }
+
+  function showTip(actor, e) {
+    const v = actor.view;
+    if (!v) return;
+    const where = actor.mode === 'lounge' ? 'in the lounge' : actor.mode === 'desk' ? 'at the desk' : 'on the move';
+    let html;
+    if (actor.isRoster) {
+      const kind = v.scope === 'user' ? 'your agent (~/.claude/agents)' : 'project agent (.claude/agents)';
+      const desc = v.description ? `<div class="tip-task">${escapeHtml(v.description)}</div>` : '';
+      const dept = deptById(actor.dept);
+      const deptLine = dept ? `<div class="tip-sub"><span class="dept-dot" style="background:${dept.color}"></span>${escapeHtml(dept.name)} department</div>` : '';
+      html = actor.parentId
+        ? `<div class="tip-title">${escapeHtml(v.name)}</div><div class="tip-sub">Working for ★ ${escapeHtml(actor.parentName || '')} · ${escapeHtml(v.agentType)}</div>${deptLine}
+          ${v.task ? `<div class="tip-task">Task: ${escapeHtml(v.task)}</div>` : ''}
+          <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>
+          <div class="tip-hint">Click to open ${escapeHtml(actor.parentName || 'its')} terminal</div>`
+        : `<div class="tip-title">${escapeHtml(v.name)}</div><div class="tip-sub">${escapeHtml(v.agentType)} · ${kind}</div>${deptLine}${desc}
+          <div class="tip-status idle">Waiting for a call · ${where}</div>
+          <div class="tip-hint">Click to start a session as this agent</div>`;
+    } else if (actor.isSub) {
+      html = `<div class="tip-title">${escapeHtml(v.name)}</div><div class="tip-sub">Helper for ★ ${escapeHtml(actor.parentName || '')}${v.agentType ? ' · ' + escapeHtml(v.agentType) : ''}</div>
+        ${v.task ? `<div class="tip-task">Task: ${escapeHtml(v.task)}</div>` : ''}
+        <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>`;
+    } else {
+      const team = teamOf(actor);
+      const teamLine = team.length
+        ? `<div class="tip-sub">Team working for it: ${team.map((a) => escapeHtml(a.view.name)).join(', ')}</div>`
+        : '';
+      html = `<div class="tip-title"><span class="lead-badge">★ Lead</span> ${escapeHtml(v.name)}</div>
+        <div class="tip-sub">${v.agentType ? 'Agent: ' + escapeHtml(v.agentType) + ' · ' : ''}${escapeHtml(v.folder)}${v.external ? ' · external session' : ''} · ${where}</div>
+        <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>
+        ${contextBar(v)}
+        ${teamLine}
+        ${skillsAndRules(v)}
+        <div class="tip-hint">${v.hasTerminal ? 'Click to open its terminal' : 'Started outside Pixel Office'}</div>`;
+    }
+    tip.innerHTML = html;
+    placeTip(e);
+  }
+
+  canvas.addEventListener('mousedown', (e) => {
+    drag = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y, moved: false };
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (drag && !drag.moved) {
+      const wp = worldFromEvent(e);
+      const hit = hitTest(wp);
+      if (hit && hit.isRoster && !hit.parentId) openLauncher({ agent: hit.view.agentType, folder: hit.view.folder });
+      else if (hit) vscode.postMessage({ type: 'focus', id: hit.parentId || hit.id });
+      else if (overSign(wp)) vscode.postMessage({ type: 'renameOffice' });
+    }
+    drag = null;
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    if (drag) {
+      const dx = (e.clientX - drag.x) * dpr;
+      const dy = (e.clientY - drag.y) * dpr;
+      if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
+      if (drag.moved) {
+        pan.x = drag.panX + dx;
+        pan.y = drag.panY + dy;
+        tip.hidden = true;
+        return;
+      }
+    }
+    const wp = worldFromEvent(e);
+    const hit = hitTest(wp);
+    signHover = !hit && overSign(wp);
+    const plaque = !hit && !signHover ? overPlaque(wp) : null;
+    plaqueHover = plaque ? plaque.id : null;
+    canvas.style.cursor = hit || signHover ? 'pointer' : userZoom ? 'grab' : 'default';
+    if (hit) showTip(hit, e);
+    else if (signHover) showSignTip(e);
+    else if (plaque) showPlaqueTip(plaque, e);
+    else if (overRack(wp)) showRackTip(e);
+    else tip.hidden = true;
+  });
+  canvas.addEventListener('mouseleave', () => {
+    tip.hidden = true;
+    signHover = false;
+    plaqueHover = null;
+  });
+
+  function showSignTip(e) {
+    tip.innerHTML = `<div class="tip-title">${escapeHtml(officeName)}</div><div class="tip-hint">Click to rename this office</div>`;
+    placeTip(e);
+  }
+
+  // ------------------------------------------------------------------ toolbar chips
+
+  const chips = document.getElementById('chips');
+  const avatarCache = new Map();
+
+  function avatar(palette) {
+    if (avatarCache.has(palette)) return avatarCache.get(palette);
+    const src = S.character(palette, { dir: 'down', pose: 'stand', frame: 0, arms: 'side', eyes: 'open' });
+    const c = document.createElement('canvas');
+    c.width = 18;
+    c.height = 15;
+    c.getContext('2d').drawImage(src, 0, 0, 18, 15, 0, 0, 18, 15);
+    const url = c.toDataURL();
+    avatarCache.set(palette, url);
+    return url;
+  }
+
+  function renderChips() {
+    chips.innerHTML = '';
+    for (const a of agents) {
+      const chip = document.createElement('div');
+      chip.className = 'chip ' + a.status;
+      chip.title = `${a.name} — ${a.label}${a.detail ? ' · ' + a.detail : ''}`;
+      const pct = a.contextMax ? Math.min(100, Math.round((a.contextUsed / a.contextMax) * 100)) : 0;
+      const subs = a.subagents && a.subagents.length ? `<span class="subs">+${a.subagents.length}</span>` : '';
+      chip.innerHTML = `<img src="${avatar(a.palette)}" alt=""><span class="dot"></span><span class="name">${escapeHtml(a.name)}</span>${subs}
+        <span class="mini-ctx ${pct >= 85 ? 'hot' : pct >= 60 ? 'warm' : ''}" title="${fmtTokens(a.contextUsed)} / ${fmtTokens(a.contextMax)} context"><i style="width:${pct}%"></i></span>
+        <button class="x" title="${a.hasTerminal ? 'Close agent' : 'Hide session'}">×</button>`;
+      chip.addEventListener('click', (e) => {
+        if (e.target.closest('.x')) vscode.postMessage({ type: 'close', id: a.id });
+        else vscode.postMessage({ type: 'focus', id: a.id });
+      });
+      chips.appendChild(chip);
+    }
+    document.getElementById('empty').hidden = agents.length > 0;
+  }
+
+  // ------------------------------------------------------------------ sound
+
+  let audio = null;
+  function chime(kind) {
+    if (!soundOn) return;
+    try {
+      audio = audio || new AudioContext();
+      const t0 = audio.currentTime;
+      const notes = kind === 'attention' ? [880, 1175] : [660, 880];
+      notes.forEach((f, i) => {
+        const o = audio.createOscillator();
+        const g = audio.createGain();
+        o.type = 'square';
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0 + i * 0.12);
+        g.gain.exponentialRampToValueAtTime(kind === 'attention' ? 0.06 : 0.03, t0 + i * 0.12 + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.12 + 0.11);
+        o.connect(g).connect(audio.destination);
+        o.start(t0 + i * 0.12);
+        o.stop(t0 + i * 0.12 + 0.12);
+      });
+    } catch {
+      // Audio may be unavailable; ignore.
+    }
+  }
+
+  const prevStatus = new Map();
+  function soundForChanges(list) {
+    let attention = false;
+    let done = false;
+    for (const a of list) {
+      const before = prevStatus.get(a.id);
+      if (before !== undefined && before !== a.status) {
+        if (a.status === 'permission' || a.status === 'question') attention = true;
+        else if (a.status === 'idle' && (before === 'tool' || before === 'thinking')) done = true;
+      }
+    }
+    prevStatus.clear();
+    for (const a of list) prevStatus.set(a.id, a.status);
+    if (attention) chime('attention');
+    else if (done) chime('done');
+  }
+
+  const soundBtn = document.getElementById('sound');
+  function renderSound() {
+    soundBtn.textContent = soundOn ? '♪' : '–';
+    soundBtn.classList.toggle('off', !soundOn);
+    soundBtn.title = soundOn ? 'Sound on: chime when an agent needs you' : 'Sound off';
+  }
+  soundBtn.onclick = () => {
+    soundOn = !soundOn;
+    renderSound();
+    vscode.postMessage({ type: 'setSound', on: soundOn });
+    if (soundOn) chime('done');
+  };
+
+  const hooksBtn = document.getElementById('hooks');
+  hooksBtn.onclick = () => vscode.postMessage({ type: 'installHooks' });
+
+  // ------------------------------------------------------------------ layout menu
+
+  const layoutBtn = document.getElementById('layoutBtn');
+  const layoutMenu = document.getElementById('layoutMenu');
+  const LAYOUTS = [
+    { id: 'teamTables', name: 'Team tables', desc: 'Two shared 4-seat tables · 8 seats per department' },
+    { id: 'bullpen', name: 'Bullpen', desc: 'Three team tables · 12 seats per department, for big teams' },
+    { id: 'desks', name: 'Desks', desc: 'One desk each · 3 seats per department' },
+    { id: 'cubicles', name: 'Cubicles', desc: 'Desks with partition walls · 3 seats per department' },
+  ];
+
+  /** A tiny floor plan of the office in this layout, coloured by department. */
+  function layoutPreview(id) {
+    const c = document.createElement('canvas');
+    c.width = 86;
+    c.height = 44;
+    const g = c.getContext('2d');
+    const R = (x, y, w, h, col) => {
+      g.fillStyle = col;
+      g.fillRect(x, y, w, h);
+    };
+    R(0, 0, 86, 44, '#c4956a');
+    R(0, 0, 86, 6, '#e6dac4');
+    for (let col = 0; col < DESK_COLS; col++) {
+      const d = departments[col];
+      const x = 3 + col * 17;
+      if (d) {
+        g.globalAlpha = 0.3;
+        R(x - 1, 7, 15, 36, d.color);
+        g.globalAlpha = 1;
+        R(x, 2, 13, 3, d.color);
+      }
+      if (id === 'desks' || id === 'cubicles') {
+        for (let r = 0; r < DESK_ROWS; r++) {
+          const y = 9 + r * 11;
+          if (id === 'cubicles') {
+            R(x, y - 1, 13, 9, '#737b90');
+            R(x, y - 1, 13, 1, d ? d.color : '#c3c8d4');
+            R(x + 1, y, 11, 7, '#c4956a');
+          }
+          R(x + 4, y, 4, 3, '#5a6a8a'); // sitter
+          R(x + 2, y + 3, 8, 4, '#8a5a32'); // desk
+        }
+      } else {
+        for (const y of id === 'bullpen' ? [10, 22, 34] : [11, 28]) {
+          R(x + 2, y - 3, 3, 3, '#5a6a8a');
+          R(x + 7, y - 3, 3, 3, '#5a6a8a');
+          R(x + 1, y, 11, 5, '#8a5a32');
+          R(x + 1, y + 2, 11, 1, d ? d.color : '#6b4a2a');
+          R(x + 2, y + 5, 3, 3, '#3f4a63');
+          R(x + 7, y + 5, 3, 3, '#3f4a63');
+        }
+      }
+    }
+    return c;
+  }
+
+  function renderLayoutMenu() {
+    layoutMenu.innerHTML = '<div class="menu-title">Office layout</div>';
+    for (const l of LAYOUTS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'layout-option' + (l.id === LAYOUT ? ' current' : '');
+      b.setAttribute('aria-pressed', String(l.id === LAYOUT));
+      b.appendChild(layoutPreview(l.id));
+      const text = document.createElement('div');
+      text.innerHTML = `<div class="layout-name">${escapeHtml(l.name)}${l.id === LAYOUT ? ' <span>✓ current</span>' : ''}</div><div class="layout-desc">${escapeHtml(l.desc)}</div>`;
+      b.appendChild(text);
+      b.onclick = () => {
+        layoutMenu.hidden = true;
+        if (l.id !== LAYOUT) vscode.postMessage({ type: 'setLayout', layout: l.id });
+      };
+      layoutMenu.appendChild(b);
+    }
+  }
+
+  layoutBtn.onclick = (e) => {
+    e.stopPropagation();
+    if (!layoutMenu.hidden) {
+      layoutMenu.hidden = true;
+      return;
+    }
+    renderLayoutMenu();
+    layoutMenu.hidden = false;
+    const r = layoutBtn.getBoundingClientRect();
+    layoutMenu.style.top = r.bottom + 4 + 'px';
+    layoutMenu.style.left = Math.max(4, Math.min(window.innerWidth - layoutMenu.offsetWidth - 4, r.right - layoutMenu.offsetWidth)) + 'px';
+    const current = layoutMenu.querySelector('.layout-option.current');
+    if (current) current.focus();
+  };
+  document.addEventListener('click', (e) => {
+    if (!layoutMenu.hidden && !layoutMenu.contains(e.target)) layoutMenu.hidden = true;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !layoutMenu.hidden) {
+      layoutMenu.hidden = true;
+      layoutBtn.focus();
+    }
+  });
+
+  // ------------------------------------------------------------------ launcher
+
+  const launcher = document.getElementById('launcher');
+  const charGrid = document.getElementById('characters');
+  const nameInput = document.getElementById('agentName');
+  const folderSelect = document.getElementById('agentFolder');
+  const agentSelect = document.getElementById('agentType');
+  const agentHint = document.getElementById('agentHint');
+  let chosenPalette = 0;
+  let nameTouched = false;
+  let agentDefs = [];
+  let pendingAgent = null;
+
+  /** Ask the extension for the custom agents (.claude/agents) available in the chosen folder. */
+  function requestAgentDefs() {
+    vscode.postMessage({ type: 'listAgents', folder: folderSelect.value });
+  }
+
+  function renderAgentDefs(defs) {
+    const keep = pendingAgent || agentSelect.value;
+    pendingAgent = null;
+    agentDefs = defs;
+    agentSelect.innerHTML = '<option value="">Default Claude (no custom agent)</option>';
+    for (const scope of ['project', 'user']) {
+      const list = defs.filter((d) => d.scope === scope);
+      if (!list.length) continue;
+      const group = document.createElement('optgroup');
+      group.label = scope === 'project' ? 'Project agents (.claude/agents)' : 'Your agents (~/.claude/agents)';
+      for (const d of list) {
+        const o = document.createElement('option');
+        o.value = d.name;
+        o.textContent = d.label;
+        o.title = d.name;
+        group.appendChild(o);
+      }
+      agentSelect.appendChild(group);
+    }
+    agentSelect.value = defs.some((d) => d.name === keep) ? keep : '';
+    renderAgentHint();
+    if (!nameTouched) nameInput.value = defaultName();
+  }
+
+  function renderAgentHint() {
+    const d = agentDefs.find((x) => x.name === agentSelect.value);
+    agentHint.textContent = d ? `claude --agent ${d.name}${d.description ? ' · ' + d.description : ''}` : '';
+  }
+
+  function defaultName() {
+    const d = agentDefs.find((x) => x.name === agentSelect.value);
+    return uniqueName(d ? d.label.slice(0, 24) : S.PALETTES[chosenPalette].name);
+  }
+
+  agentSelect.addEventListener('change', () => {
+    renderAgentHint();
+    if (!nameTouched) nameInput.value = defaultName();
+  });
+  folderSelect.addEventListener('change', () => {
+    if (folderSelect.value) requestAgentDefs();
+  });
+
+  function uniqueName(base) {
+    const names = new Set(agents.map((a) => a.name));
+    if (!names.has(base)) return base;
+    for (let i = 2; ; i++) if (!names.has(`${base} ${i}`)) return `${base} ${i}`;
+  }
+
+  function openLauncher(preset) {
+    preset = preset || {};
+    const used = new Set(agents.map((a) => a.palette));
+    chosenPalette = S.PALETTES.findIndex((_, i) => !used.has(i));
+    if (chosenPalette < 0) chosenPalette = Math.floor(Math.random() * S.PALETTES.length);
+    nameTouched = false;
+    nameInput.value = uniqueName(S.PALETTES[chosenPalette].name);
+    folderSelect.innerHTML = '';
+    for (const f of folders) {
+      const o = document.createElement('option');
+      o.value = f.path;
+      o.textContent = f.name;
+      folderSelect.appendChild(o);
+    }
+    const other = document.createElement('option');
+    other.value = '';
+    other.textContent = 'Choose another folder…';
+    folderSelect.appendChild(other);
+    if (preset.folder && [...folderSelect.options].some((o) => o.value === preset.folder)) folderSelect.value = preset.folder;
+    agentSelect.value = '';
+    pendingAgent = preset.agent || null;
+    renderAgentHint();
+    renderCharacterChoices();
+    requestAgentDefs();
+    launcher.hidden = false;
+    nameInput.focus();
+    nameInput.select();
+  }
+
+  function renderCharacterChoices() {
+    charGrid.innerHTML = '';
+    S.PALETTES.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'char' + (i === chosenPalette ? ' selected' : '');
+      b.title = p.name;
+      const c = document.createElement('canvas');
+      c.width = 54;
+      c.height = 78;
+      const g = c.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(S.character(i, { dir: 'down', pose: 'stand', frame: 0, eyes: 'open', arms: i === chosenPalette ? 'wave' : 'side' }), 0, 0, 54, 78);
+      b.appendChild(c);
+      b.onclick = () => {
+        chosenPalette = i;
+        if (!nameTouched) nameInput.value = defaultName();
+        renderCharacterChoices();
+      };
+      charGrid.appendChild(b);
+    });
+  }
+
+  nameInput.addEventListener('input', () => (nameTouched = true));
+  document.getElementById('cancelLaunch').onclick = () => (launcher.hidden = true);
+  launcher.addEventListener('mousedown', (e) => {
+    if (e.target === launcher) launcher.hidden = true;
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !launcher.hidden) launcher.hidden = true;
+  });
+  document.getElementById('launchForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    vscode.postMessage({
+      type: 'launch',
+      name: nameInput.value.trim() || S.PALETTES[chosenPalette].name,
+      palette: chosenPalette,
+      folder: folderSelect.value,
+      agent: agentSelect.value,
+    });
+    launcher.hidden = true;
+  });
+  document.getElementById('add').onclick = () => openLauncher();
+
+  // ------------------------------------------------------------------ messages
+
+  window.addEventListener('message', (e) => {
+    const m = e.data;
+    if (!m || typeof m !== 'object') return;
+    switch (m.type) {
+      case 'init':
+        folders = m.folders || [];
+        officeName = String(m.officeName || '');
+        soundOn = m.sound !== false;
+        hooksBtn.hidden = !!m.hooks;
+        renderSound();
+        break;
+      case 'agents':
+        agents = Array.isArray(m.agents) ? m.agents : [];
+        soundForChanges(agents);
+        syncActors(agents);
+        renderChips();
+        break;
+      case 'roster':
+        roster = Array.isArray(m.agents) ? m.agents : [];
+        setDepartments(m.departments);
+        if (!firstSync) syncActors(agents); // otherwise the first 'agents' message places everyone
+        break;
+      case 'agentDefs':
+        if ((m.folder || '') === folderSelect.value) renderAgentDefs(Array.isArray(m.agents) ? m.agents : []);
+        break;
+      case 'openLauncher':
+        openLauncher();
+        break;
+    }
+  });
+
+  // ------------------------------------------------------------------ main loop
+
+  let last = now();
+  function frame() {
+    const t = now();
+    const dt = Math.min(0.1, (t - last) / 1000);
+    last = t;
+
+    for (const actor of actors.values()) {
+      think(actor, t);
+      actor.update(dt);
+      if (actor.flash && t > actor.flash.until) actor.flash = null;
+      if (!actor.flash && actor.flashQueue.length) {
+        const e = actor.flashQueue.shift();
+        actor.flash = { kind: e.kind, name: e.name, until: t + FLASH_MS };
+      }
+    }
+    for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
+
+    layout();
+    drawWorld(t);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(world, offX, offY, WORLD_W * zoom, WORLD_H * zoom);
+    drawOfficeName();
+    drawDepartmentNames();
+    drawBubbles(t);
+    ctx.drawImage(world, offX, offY, WORLD_W * zoom, WORLD_H * zoom);
+    drawLabels(t);
+    requestAnimationFrame(frame);
+  }
+
+  renderSound();
+  renderChips();
+  requestAnimationFrame(frame);
+  vscode.postMessage({ type: 'ready' });
+
+  // Test hook for the standalone preview page.
+  window.__pixelOffice = {
+    openLauncher,
+    actors,
+    pool,
+    /** World px -> client px (for tests). */
+    toClient(wx, wy) {
+      const r = canvas.getBoundingClientRect();
+      return { x: r.left + (offX + wx * zoom) / dpr, y: r.top + (offY + wy * zoom) / dpr };
+    },
+  };
+})();
