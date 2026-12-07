@@ -1,0 +1,159 @@
+# Pixel Office for Claude Code
+
+A tiny pixel-art office in your VS Code panel where every Claude Code agent is a character.
+Agents waiting for you relax in the **lounge**; when you give one a task it hurries to its **desk**
+in the office, types while editing or running commands, reads while searching, raises a flag when it
+needs your approval, and heads back to the lounge when it's done.
+
+## Features
+
+- **Launch agents from the office.** Click **+ Agent**, pick a character, a name and a project folder.
+  A VS Code terminal opens running `claude --session-id <id>`, so each character is tied to its own session.
+- **Live activity.** Each character shows what its agent is doing:
+  - typing for Edit / Write / Bash, reading for Read / Grep / Glob / WebFetch
+  - a speech bubble with the current tool (pencil, magnifier, terminal, globe…)
+  - **amber `!`** with a pulsing desk when it needs your approval, **blue `?`** when it asks you a question
+  - **green ✓** when the turn is over and it's waiting for your next prompt
+- **Office and lounge.** Two rooms joined by a doorway. Busy agents (thinking, running tools, waiting
+  for approval) work at their own desk. A few seconds after a turn ends, the agent walks to the lounge
+  (sofas, armchairs, kitchen) and waits there for your next prompt. Newly launched agents start in the lounge.
+- **Subagents** spawned via the `Agent` tool appear as helpers at nearby desks and leave when done.
+  They are named after their agent type (`.claude/agents`), e.g. `acme-azure-devops-agent` →
+  "azure devops agent": a first segment shared by 3+ of your agents (a team prefix) is dropped.
+  The tooltip shows the full agent type and the task it was given.
+- **Lounge life.** The lounge (right room) has a sofa corner, a coffee bar with an espresso machine,
+  a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets and a pool table. Agents waiting
+  for a call wander off now and then: they brew a coffee (steam, then they carry the mug around), grab a
+  snack, play a racing game on the TV (a second agent often joins), play an arcade shooter, or shoot pool. Balls really roll,
+  bounce and drop into pockets. A call always wins: they drop everything and head to a desk.
+- **Leads.** Every Claude Code session is a lead: it wears a small gold crown, its name tag has a ★ and a
+  gold border, and its tooltip shows a ★ Lead badge plus the team currently working for it. Roster agents
+  and helpers it calls don't wear crowns; their tooltips say who they're working for.
+- **Agent roster.** Every custom agent in `.claude/agents` (and `~/.claude/agents`) is a character
+  waiting in the lounge, each with its own look. When a session calls one (the `Agent` tool with that
+  `subagent_type`), that character gets up, walks to its department's desks and works; when the task is
+  done it waves and walks back. Hover it to see who called it and the task; click a waiting agent to
+  start a session as that agent. Built-in agents (Explore, Plan, …) still appear as helpers.
+  `pixelOffice.agentRoster`: `all` (default), `project` or `off`.
+- **Departments.** The office's five desk columns are grouped into departments worked out from your
+  agents, e.g. Dev, QA, BA, UI & UX and Support. Each column has a coloured floor zone and a plaque on
+  the wall; hover a plaque to see its members and who is working. An agent's department comes from its
+  name (`qa-engineer` → QA, `trd-analyst` → BA, `ui-designer` → UI & UX), else from its description.
+  Only departments that have agents appear. With more than five, the specific ones fold into broader
+  ones: Security → QA, Architecture → BA, Data → Dev, DevOps and Docs & Release → Support. To choose
+  yourself, add `department: QA` to an agent's front matter or use `pixelOffice.departmentOverrides`.
+  Session leads take the back-row desks, so the front rows stay free for department agents.
+- **Office layout.** The **Layout** button in the toolbar (or *Pixel Office: Change Office Layout*)
+  picks the furniture; each option shows a small floor plan in your department colours:
+  - **Team tables** (default): two shared 4-seat tables per department, 8 seats each. Two sit facing
+    you behind laptops, two with their backs to you, their screens showing what they're doing. The
+    table's divider takes the department colour.
+  - **Bullpen**: three team tables per department, 12 seats each, for big rosters.
+  - **Desks**: one desk each, 3 per department.
+  - **Cubicles**: desks with partition walls trimmed in the department colour, 3 per department.
+
+  The choice is saved in `pixelOffice.layout`; each layout remembers its own seats.
+- **Custom agents.** The launcher lists the agents in the folder's `.claude/agents` and your
+  `~/.claude/agents`. Pick one to start `claude --agent <name>`; the character is named after it.
+  A session started without `--agent` (a plain chat, or one from the Claude Code extension) is
+  named after its session title, because it isn't running as any particular agent.
+- **Skills.** When an agent uses a skill (the `Skill` tool, or you type `/some-skill`), it shows a book
+  bubble and a gold `✦ skill-name` tag. Each skill used puts a coloured sticker on the back of its monitor.
+- **Rules.** When Claude Code loads a rule file (`.claude/rules/**`, nested `CLAUDE.md`), the agent
+  shows a `§` bubble and a lavender `§ rule-name` tag. A stack of rule books grows on its desk
+  (1 book for 1+ rules, up to 4 for 10+). The transcript records which rules were *loaded*,
+  not whether they were followed.
+- **MCP servers.** An MCP tool call (`mcp__<server>__<tool>`) shows a plug bubble in that server's colour
+  (azure-devops blue, chrome-devtools yellow, others get a stable colour from the name). The pose
+  follows the tool's verb: `get/list/search/query/…` reads, `create/update/write/click/…` types.
+  Each agent's desk gets a small hub with one light per server it has used; the light blinks while
+  that server is being called. A shared **server rack** against the partition blinks in server
+  colours whenever any agent or subagent is making an MCP call. Hover the rack to see the calls
+  running now and per-server totals for the office.
+- **Tooltip** lists the skills used (with counts), MCP servers used (with counts and the last tool),
+  and the rules & instruction files loaded in the session.
+- **Office name.** A nameplate on the office wall and the panel title show the office's name
+  (default: the workspace name). Click the sign, or run **Pixel Office: Rename Office**, to change it;
+  it is saved in the workspace settings as `pixelOffice.officeName`.
+- **Context meter** in each chip and tooltip (tokens used vs. context window).
+- **Click a character** (or its chip) to jump to its terminal. **×** on a chip closes that agent.
+- **External sessions**: Claude Code sessions for the open workspace that were started elsewhere
+  (another terminal, the Claude Code extension) show up too, named after their AI-generated title.
+- **Status bar** item with agent count and how many need you; optional chime.
+- Survives window reloads: agents re-attach to their restored terminals.
+
+## How it works
+
+Claude Code writes every session to `~/.claude/projects/<project-slug>/<session-id>.jsonl`.
+Pixel Office tails those files (no network, nothing is sent anywhere) and derives state from:
+
+| Transcript record | Meaning |
+|---|---|
+| `user` with text | a turn starts |
+| `assistant` `tool_use` / `user` `tool_result` | a tool starts / finishes |
+| `assistant` with `stop_reason: "end_turn"`, `system:stop_hook_summary`, `[Request interrupted…]` | turn over |
+| `assistant.message.usage` | context size |
+| `ai-title` | session name for external sessions |
+| `Skill` tool_use, `attachment: invoked_skills`, `<command-name>/skill</command-name>` | skills used |
+| `attachment: nested_memory`, `attachment: instructions` | rules / instruction files loaded |
+| `tool_use` named `mcp__<server>__<tool>` | MCP server call (`claude_ai_` prefix dropped from the name) |
+| `<session-id>/subagents/*.meta.json` | running subagents |
+
+### Precise status (optional hooks)
+
+The transcript has no record for "waiting for permission". Without hooks, Pixel Office guesses:
+a tool call with no result for `pixelOffice.permissionTimeoutSeconds` (default 7 s) is shown as
+"Probably waiting for approval". A long build can trigger this guess even though no approval is needed.
+
+For exact status, click **Precise status** in the toolbar (or run **Pixel Office: Install Claude Code Hooks**).
+This copies a small Node script to `~/.pixel-office/hook.js` and registers it in `~/.claude/settings.json`
+for `UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest` and `SessionStart`. A backup of
+your settings is saved as `settings.json.pixel-office-backup`. The script only appends a status line to
+`~/.pixel-office/events.jsonl` and always exits 0, so it never blocks or changes what Claude does.
+Hooks also let an agent follow its terminal across `/clear`. Remove them with
+**Pixel Office: Remove Claude Code Hooks**. Hooks need `node` on your PATH.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `pixelOffice.officeName` | | Name on the wall sign and panel title; empty = workspace name |
+| `pixelOffice.layout` | `teamTables` | Office furniture: `teamTables`, `bullpen`, `desks` or `cubicles` (also the Layout button) |
+| `pixelOffice.agentRoster` | `all` | Custom agents waiting in the lounge: `all`, `project` (only .claude/agents) or `off` |
+| `pixelOffice.departments` | `true` | Group the desk columns into departments worked out from your agents |
+| `pixelOffice.departmentOverrides` | `{}` | Put agents in departments yourself, e.g. `{ "code-reviewer": "QA" }` |
+| `pixelOffice.claudeCommand` | `claude` | Command that starts Claude Code |
+| `pixelOffice.claudeArgs` | | Extra arguments, e.g. `--model opus` |
+| `pixelOffice.showExternalSessions` | `true` | Show sessions started outside Pixel Office |
+| `pixelOffice.externalIdleMinutes` | `15` | Remove idle external sessions after this long |
+| `pixelOffice.permissionTimeoutSeconds` | `7` | Approval guess without hooks; `0` disables it |
+| `pixelOffice.sound` | `true` | Chime when an agent needs you |
+| `pixelOffice.contextWindow` | `0` | Context window for the meter; `0` = auto (200k / 1M) |
+
+## Build & install
+
+```bash
+npm install
+npm run package          # compiles and produces pixel-office-0.1.0.vsix
+code --install-extension pixel-office-0.1.0.vsix
+```
+
+Then open the **Pixel Office** tab in the bottom panel (or run **Pixel Office: Show Office**).
+
+### Develop
+
+- `F5` in VS Code runs the extension in an Extension Development Host.
+- `dev/preview.html` opens the office in a normal browser with fake agents ("Cycle statuses",
+  "Add agent", "Remove agent"), handy for working on the art.
+- `npm run compile && node dev/test-tracker.js [some-session.jsonl]` tests the transcript state machine.
+
+## Limitations
+
+- The office takes 55% of the floor and the lounge 45%. The office seats 40 with team tables (60 in the bullpen, 15 with desks or cubicles); the lounge holds about 55 agents comfortably and 95 at a squeeze. Big rosters get crowded: set `pixelOffice.agentRoster` to `project` or `off`. A called agent whose department column is full takes the nearest free desk, or stands beside its caller's desk if none is free. A department with more busy agents than seats overflows into its neighbours' seats.
+- Without hooks, a `/clear` is followed only if that agent's terminal is the focused one when the new session starts.
+- Transcript format details are internal to Claude Code and may change between versions.
+
+## Credits
+
+Inspired by [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca.
+This is an independent implementation; all art here is drawn procedurally in `media/sprites.js`.
