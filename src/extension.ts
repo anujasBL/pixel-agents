@@ -30,6 +30,34 @@ async function setOfficeLayout(layout: string): Promise<void> {
   await config.update('layout', layout, target);
 }
 
+const ORIENTATIONS = ['auto', 'wide', 'stacked'] as const;
+type OfficeOrientation = (typeof ORIENTATIONS)[number];
+
+function officeOrientation(): OfficeOrientation {
+  const v = vscode.workspace.getConfiguration('pixelOffice').get<string>('orientation', 'auto');
+  return (ORIENTATIONS as readonly string[]).includes(v) ? (v as OfficeOrientation) : 'auto';
+}
+
+/** Saves the orientation where it is already set (workspace beats user), else for the user. */
+async function setOfficeOrientation(value: string): Promise<void> {
+  if (!(ORIENTATIONS as readonly string[]).includes(value)) return;
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  const inspect = config.inspect<string>('orientation');
+  const target = inspect?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await config.update('orientation', value, target);
+}
+
+async function pickOfficeOrientation(): Promise<void> {
+  const current = officeOrientation();
+  const items = [
+    { id: 'auto', label: 'Auto', description: 'Stacked in a tall, narrow pane, wide otherwise' },
+    { id: 'wide', label: 'Wide', description: 'Office and lounge side by side' },
+    { id: 'stacked', label: 'Stacked', description: 'Office above the lounge, for a pane beside the Claude Code chat' },
+  ].map((i) => ({ ...i, label: (i.id === current ? '$(check) ' : '') + i.label }));
+  const pick = await vscode.window.showQuickPick(items, { title: 'Office orientation' });
+  if (pick) await setOfficeOrientation(pick.id);
+}
+
 async function pickOfficeLayout(): Promise<void> {
   const current = officeLayout();
   const items = [
@@ -116,7 +144,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       manager.onDidChange((agents) => this.post({ type: 'agents', agents })),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.postInit()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration('pixelOffice.sound') || e.affectsConfiguration('pixelOffice.officeName')) this.postInit();
+        if (['sound', 'officeName', 'orientation'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
         if (['agentRoster', 'departments', 'departmentOverrides'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postRoster();
         if (e.affectsConfiguration('pixelOffice.layout')) this.rerender();
       }),
@@ -183,6 +211,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       type: 'init',
       folders: (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, path: f.uri.fsPath })),
       sound: vscode.workspace.getConfiguration('pixelOffice').get<boolean>('sound', true),
+      orientation: officeOrientation(),
       hooks: hooksInstalled(),
       palettes: PALETTE_COUNT,
     });
@@ -250,6 +279,9 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       case 'setLayout':
         await setOfficeLayout(String(m.layout));
         break;
+      case 'setOrientation':
+        await setOfficeOrientation(String(m.orientation));
+        break;
       case 'installHooks':
         await installHooks(this.context.extensionUri);
         this.postInit();
@@ -275,12 +307,13 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
 <link rel="stylesheet" href="${uri('office.css')}">
 <title>Pixel Office</title>
 </head>
-<body data-layout="${officeLayout()}">
+<body data-layout="${officeLayout()}" data-orientation="${officeOrientation()}">
 <div id="app">
   <div id="toolbar">
     <button id="add" class="primary" title="Launch a new Claude Code agent">+ Agent</button>
     <div id="chips"></div>
     <div class="spacer"></div>
+    <button id="orientBtn" class="icon" title="Orientation"></button>
     <button id="layoutBtn" class="ghost" title="Change the office layout" aria-haspopup="true">Layout</button>
     <button id="hooks" class="ghost" hidden title="Install Claude Code hooks for exact approval / done detection">Precise status</button>
     <button id="settingsBtn" class="icon" title="Pixel Office settings" aria-label="Pixel Office settings"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
@@ -355,6 +388,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('pixelOffice.newAgent', () => provider.openLauncher()),
     vscode.commands.registerCommand('pixelOffice.renameOffice', () => renameOffice()),
     vscode.commands.registerCommand('pixelOffice.changeLayout', () => pickOfficeLayout()),
+    vscode.commands.registerCommand('pixelOffice.changeOrientation', () => pickOfficeOrientation()),
     vscode.commands.registerCommand('pixelOffice.openSettings', () => openSettings(context)),
     vscode.commands.registerCommand('pixelOffice.installHooks', () => installHooks(context.extensionUri)),
     vscode.commands.registerCommand('pixelOffice.uninstallHooks', () => uninstallHooks()),

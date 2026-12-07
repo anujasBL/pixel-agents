@@ -607,3 +607,23 @@ select {
   display: block;
   margin: 2px auto;
 }
+
+#orientBtn {
+  position: relative;
+}
+
+#orientBtn svg {
+  display: block;
+  margin: 2px auto;
+}
+
+/* "A" in the corner: the orientation follows the pane's shape. */
+#orientBtn .orient-auto {
+  position: absolute;
+  right: 1px;
+  bottom: 0;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+  opacity: 0.85;
+}

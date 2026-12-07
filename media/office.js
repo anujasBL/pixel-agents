@@ -11,7 +11,7 @@
   // ------------------------------------------------------------------ world layout
 
   const T = 16;
-  const COLS = 41;
+  const COLS = 45; // office 0..21, partition 22, lounge 23..44: both rooms 22 columns wide
   const DESK_ROWS = 3; // desks per department column
   const ROWS = 4 + 3 * DESK_ROWS; // wall (3) + a seat/desk/aisle triple per desk row + a bottom aisle
   const WORLD_W = COLS * T;
@@ -22,6 +22,10 @@
   const DOORWAY_ROWS = [6, 7];
   const DOOR_TILE = [29, 3];
   const DOOR_POS = { x: 29 * T + 8, y: 50 };
+  /** Exit in the office's left wall: a lead whose session was closed waves goodbye and leaves this way. */
+  const EXIT_ROWS = [6, 7];
+  const EXIT_TILE = [0, 6];
+  const EXIT_POS = { x: -12, y: 6 * T + 13 }; // just outside the wall
 
   /** Office layout, chosen with the Layout button: one desk each, or shared team tables. */
   const LAYOUT_IDS = ['teamTables', 'bullpen', 'desks', 'cubicles'];
@@ -114,14 +118,14 @@
 
   // Games & snacks (right half of the lounge).
   const COFFEE_BAR = { x: 30 * T + 2, y: 4 * T - 30, tiles: [[30, 3], [31, 3], [32, 3]] };
-  const TV_POS = { x: 33 * T + 2, y: 12 };
-  const TV_STAND = { x: 33 * T, y: 4 * T - 14, tiles: [[33, 3], [34, 3], [35, 3]] };
-  const VENDING = { x: 36 * T + 2, y: 4 * T - 40, tiles: [[36, 3], [37, 3]] };
+  const TV_POS = { x: 35 * T + 2, y: 12 };
+  const TV_STAND = { x: 35 * T, y: 4 * T - 14, tiles: [[35, 3], [36, 3], [37, 3]] };
+  const VENDING = { x: 40 * T + 2, y: 4 * T - 40, tiles: [[40, 3], [41, 3]] };
   const ARCADES = [
-    { x: 38 * T, y: 4 * T - 34, tile: [38, 3], color: '#e5584f' },
-    { x: 39 * T + 1, y: 4 * T - 34, tile: [39, 3], color: '#36b979' },
+    { x: 42 * T, y: 4 * T - 34, tile: [42, 3], color: '#e5584f' },
+    { x: 43 * T + 1, y: 4 * T - 34, tile: [43, 3], color: '#36b979' },
   ];
-  const POOL = { x: 35 * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[35, 7], [36, 7], [37, 7], [35, 8], [36, 8], [37, 8]] };
+  const POOL = { x: 38 * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[38, 7], [39, 7], [40, 7], [38, 8], [39, 8], [40, 8]] };
 
   /** Places in the lounge. Seats are preferred over standing spots. */
   const LOUNGE = [
@@ -136,14 +140,14 @@
     { act: 'coffee', approach: [30, 4], dir: 'up', machine: 'bar' },
     { act: 'coffee', approach: [31, 4], dir: 'up', machine: 'bar' },
     { act: 'coffee', approach: [28, ROWS - 2], dir: 'down', machine: 'kitchen' },
-    { act: 'game', approach: [33, 5], pos: { x: 33 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#7b5ea7' },
-    { act: 'game', approach: [35, 5], pos: { x: 35 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#3f8fb0' },
-    { act: 'pool', approach: [34, 7], dir: 'right' },
-    { act: 'pool', approach: [38, 8], dir: 'left' },
-    { act: 'pool', approach: [36, 9], dir: 'up' },
-    { act: 'snack', approach: [36, 4], dir: 'up' },
-    { act: 'arcade', approach: [38, 4], dir: 'up', cabinet: 0 },
-    { act: 'arcade', approach: [39, 4], dir: 'up', cabinet: 1 },
+    { act: 'game', approach: [35, 5], pos: { x: 35 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#7b5ea7' },
+    { act: 'game', approach: [37, 5], pos: { x: 37 * T + 8, y: 5 * T + 11 }, pose: 'sofa', dir: 'up', sortY: 5 * T + 11, bag: '#3f8fb0' },
+    { act: 'pool', approach: [37, 7], dir: 'right' },
+    { act: 'pool', approach: [41, 8], dir: 'left' },
+    { act: 'pool', approach: [39, 9], dir: 'up' },
+    { act: 'snack', approach: [40, 4], dir: 'up' },
+    { act: 'arcade', approach: [42, 4], dir: 'up', cabinet: 0 },
+    { act: 'arcade', approach: [43, 4], dir: 'up', cabinet: 1 },
   ];
   for (const a of ACTIVITY_SPOTS) LOUNGE.push(a);
   const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000] };
@@ -184,8 +188,8 @@
   const PLANTS = [
     { tile: [21, ROWS - 1], kind: 0 },
     { tile: [23, 3], kind: 0 },
-    { tile: [40, 3], kind: 1 },
-    { tile: [40, ROWS - 1], kind: 0 },
+    { tile: [44, 3], kind: 1 },
+    { tile: [44, ROWS - 1], kind: 0 },
   ];
 
   const blocked = [];
@@ -222,8 +226,8 @@
     // Not in front of the bottom sofa (it would hide the people sitting on it), and not on
     // the bottom row (their name tags would fall off the edge).
     for (let x = 25; x <= 27; x++) reserved.add(`${x},9`);
-    for (const [x, y] of [[33, 4], [34, 4], [35, 4], [34, 5], [34, 8], [38, 7], [36, 6]]) reserved.add(`${x},${y}`);
-    const sights = [[26, 6], [34, 3], [36, 8], [31, 3], [38, 3]];
+    for (const [x, y] of [[35, 4], [36, 4], [37, 4], [36, 5], [37, 8], [41, 7], [39, 6]]) reserved.add(`${x},${y}`);
+    const sights = [[26, 6], [36, 3], [39, 8], [31, 3], [42, 3]];
     for (let y = 3; y < ROWS - 1; y++) {
       for (let x = PART_X + 1; x < COLS; x++) {
         if (blocked[y][x] || reserved.has(`${x},${y}`)) continue;
@@ -317,9 +321,9 @@
     draw(S.door(), 29 * T - 2, WALL_H - 31);
     draw(S.tv(), TV_POS.x, TV_POS.y);
     // rug in the game corner
-    R(32 * T + 4, 4 * T + 2, 4 * T + 8, 2 * T + 6, '#5b3f7a');
-    R(32 * T + 6, 4 * T + 4, 4 * T + 4, 2 * T + 2, '#6c4d8f');
-    for (let x = 32 * T + 8; x < 36 * T + 10; x += 6) R(x, 4 * T + 5, 2, 1, '#8b6bb0');
+    R(34 * T + 4, 4 * T + 2, 4 * T + 8, 2 * T + 6, '#5b3f7a');
+    R(34 * T + 6, 4 * T + 4, 4 * T + 4, 2 * T + 2, '#6c4d8f');
+    for (let x = 34 * T + 8; x < 38 * T + 10; x += 6) R(x, 4 * T + 5, 2, 1, '#8b6bb0');
 
     // partition wall with a doorway
     const px = PART_X * T;
@@ -337,6 +341,24 @@
     R(0, 0, 2, WORLD_H, '#2a2838');
     R(WORLD_W - 2, 0, 2, WORLD_H, '#2a2838');
     R(0, WORLD_H - 2, WORLD_W, 2, '#2a2838');
+
+    // exit in the office's left wall: an opening with jambs, a threshold, a doormat and a green sign
+    const ey = EXIT_ROWS[0] * T;
+    const eh = EXIT_ROWS.length * T;
+    R(0, ey, 2, eh, '#0f0e16'); // the way out
+    R(2, ey, 2, eh, '#8c7a62'); // threshold
+    R(2, ey, 2, 1, '#6f604c');
+    R(0, ey - 3, 5, 3, '#4a4560'); // jambs
+    R(0, ey + eh, 5, 3, '#4a4560');
+    R(0, ey - 3, 5, 1, '#5d5775');
+    R(5, ey + 3, 9, eh - 6, '#2f6b45'); // mat
+    R(6, ey + 4, 7, eh - 8, '#3f8a5a');
+    for (let y = ey + 6; y < ey + eh - 5; y += 3) R(7, y, 5, 1, '#52a16d');
+    R(3, ey - 12, 11, 7, '#1e5e36'); // sign
+    R(4, ey - 11, 9, 5, '#33b35f');
+    R(7, ey - 9, 5, 1, '#f4fff6'); // ← arrow
+    R(6, ey - 10, 1, 3, '#f4fff6');
+    R(5, ey - 9, 1, 1, '#f4fff6');
     return c;
   }
 
@@ -363,6 +385,16 @@
 
   function persist() {
     vscode.setState({ ...(vscode.getState() || {}), [MEMORY_KEY]: deskMemory, zoom: userZoom });
+  }
+
+  /** A session that went home gives up its seat in every layout, not just this one. */
+  function forgetDesk(id) {
+    delete deskMemory[id];
+    const st = vscode.getState() || {};
+    for (const k of Object.keys(st)) {
+      if ((k === 'desks' || k.startsWith('desks:')) && st[k] && typeof st[k] === 'object') delete st[k][id];
+    }
+    vscode.setState({ ...st, [MEMORY_KEY]: deskMemory, zoom: userZoom });
   }
 
   const now = () => performance.now();
@@ -492,7 +524,7 @@
       const g = this.goal;
       if (!g) {
         this.mode = 'stand';
-      } else if (g.kind === 'door') {
+      } else if (g.kind === 'door' || g.kind === 'exit') {
         this.gone = true;
       } else if (g.kind === 'desk') {
         this.mode = 'desk';
@@ -517,6 +549,7 @@
     if (goal.kind === 'desk') return STATIONS[actor.desk].approach;
     if (goal.kind === 'lounge') return LOUNGE[actor.lounge].approach;
     if (goal.kind === 'door') return DOOR_TILE;
+    if (goal.kind === 'exit') return EXIT_TILE;
     if (goal.kind === 'tile') return goal.tile;
     return null;
   }
@@ -525,6 +558,7 @@
     if (goal.kind === 'desk') return STATIONS[actor.desk].seat;
     if (goal.kind === 'lounge') return LOUNGE[actor.lounge].pos || null;
     if (goal.kind === 'door') return DOOR_POS;
+    if (goal.kind === 'exit') return EXIT_POS;
     return null;
   }
 
@@ -663,7 +697,16 @@
   }
 
   function think(actor, t) {
-    if (actor.leaving) return;
+    if (actor.leaving) {
+      // A lead going home: after the wave, get up and walk out of the exit.
+      if (actor.exitAt && t >= actor.exitAt) {
+        actor.exitAt = 0;
+        releaseDesk(actor);
+        releaseLounge(actor);
+        actor.go({ kind: 'exit' }, STROLL_SPEED);
+      }
+      return;
+    }
     const status = actor.view ? actor.view.status : 'starting';
     if (status !== actor.lastStatus) {
       if ((status === 'idle' || status === 'starting') && BUSY.has(actor.lastStatus)) {
@@ -868,6 +911,34 @@
     actor.errand = null;
   }
 
+  /**
+   * A lead whose session was closed: drop what it was doing (unshipped commits go in the outbox anyway),
+   * wave goodbye where it is, then walk out of the exit in the office's left wall. Its seat is forgotten.
+   */
+  function sendHome(actor) {
+    const t = now();
+    const e = actor.errand;
+    const parcels = actor.chores.filter((c) => c.kind === 'ship').map((c) => c.name);
+    if (e && e.kind === 'ship' && e.phase === 'go') parcels.unshift(e.items[0] || '');
+    for (const msg of parcels) outbox.parcels.push({ msg, who: actor.view ? actor.view.name : '', at: Date.now() });
+    endErrand(actor);
+    actor.chores = [];
+    actor.pendingRules.length = 0;
+    actor.pendingSkills.length = 0;
+    actor.carry = null;
+    actor.readUntil = 0;
+    actor.flashQueue.length = 0;
+    actor.flash = { kind: 'bye', name: 'going home', until: t + 2600 };
+    actor.waveUntil = t + 1800;
+    actor.exitAt = t + 1800;
+    forgetDesk(actor.id);
+    if (actor.mode === 'walk') {
+      actor.path = [];
+      actor.mode = 'stand';
+      actor.dir = 'down';
+    }
+  }
+
   /** Doc writes queue a print run; browsing is timed so the globe visit lasts as long as it does. */
   function noteWork(actor, v) {
     if (v.status !== 'tool') return;
@@ -955,6 +1026,10 @@
       if (!wanted.has(id) && !actor.leaving) {
         if (actor.parentId) sendPlane(actor, actors.get(actor.parentId), true); // a helper hands in its work
         actor.leaving = true;
+        if (isLead(actor)) {
+          sendHome(actor);
+          continue;
+        }
         if (actor.desk != null && deskOwner[actor.desk] === actor.id) deskOwner[actor.desk] = null;
         actor.desk = null;
         releaseLounge(actor);
@@ -1049,6 +1124,34 @@
   let zoom = 1;
   let offX = 0;
   let offY = 0;
+
+  /**
+   * How the world is shown. Wide: office and lounge side by side, as built. Stacked: the office on top and
+   * the lounge underneath, for a tall, narrow pane (Pixel Office beside the Claude Code chat). Only the
+   * picture is rearranged: each strip is a slice of the same world, so walking and seating don't change.
+   * The partition column belongs to both strips (the office's right wall, the lounge's left wall).
+   */
+  const ORIENTATIONS = ['auto', 'wide', 'stacked'];
+  const STRIP_GAP = 6;
+  const LOUNGE_SX = PART_X * T;
+  const OFFICE_SW = (PART_X + 1) * T;
+  const VIEWS = {
+    wide: { id: 'wide', w: WORLD_W, h: WORLD_H, segs: [{ sx: 0, sw: WORLD_W, dx: 0, dy: 0 }] },
+    stacked: {
+      id: 'stacked',
+      w: OFFICE_SW,
+      h: WORLD_H * 2 + STRIP_GAP,
+      segs: [
+        { sx: 0, sw: OFFICE_SW, dx: 0, dy: 0 },
+        { sx: LOUNGE_SX, sw: WORLD_W - LOUNGE_SX, dx: Math.round((OFFICE_SW - (WORLD_W - LOUNGE_SX)) / 2), dy: WORLD_H + STRIP_GAP },
+      ],
+    },
+  };
+  let orientation = ORIENTATIONS.includes(document.body.dataset.orientation) ? document.body.dataset.orientation : 'auto';
+  let view = VIEWS.wide;
+
+  /** Which strip shows this world x (the partition's middle splits office from lounge). */
+  const segFor = (wx) => (view.segs.length === 1 || wx < PART_X * T + T / 2 ? view.segs[0] : view.segs[1]);
   let dpr = 1;
 
   function sprite(img, x, y, alpha) {
@@ -1086,9 +1189,9 @@
     }
     if (actor.mode === 'lounge' && actor.lounge != null) {
       const l = LOUNGE[actor.lounge];
-      return { dir: l.dir, pose: l.pose || 'stand', frame: 0, arms: 'side', eyes };
+      return { dir: l.dir, pose: l.pose || 'stand', frame: 0, arms: t < actor.waveUntil ? 'wave' : 'side', eyes };
     }
-    let arms = 'side';
+    let arms = t < actor.waveUntil ? 'wave' : 'side';
     const e = actor.errand;
     if (e && e.phase === 'use') {
       if (e.kind === 'board') arms = 'wave'; // marker up at the whiteboard
@@ -2612,7 +2715,8 @@
   }
 
   function screenOf(wx, wy) {
-    return { x: offX + wx * zoom, y: offY + wy * zoom };
+    const s = segFor(wx);
+    return { x: offX + (wx - s.sx + s.dx) * zoom, y: offY + (wy + s.dy) * zoom };
   }
 
   function roundRect(c, x, y, w, h, r) {
@@ -2681,6 +2785,7 @@
     commit: { icon: '📦 ', bg: 'rgba(242,209,132,0.96)' },
     push: { icon: '🚀 ', bg: 'rgba(255,176,130,0.96)' },
     compact: { icon: '🗃 ', bg: 'rgba(170,220,255,0.96)' },
+    bye: { icon: '👋 ', bg: 'rgba(182,240,194,0.96)' },
   };
 
   /** The office name on the wall sign, fitted to the plate and drawn crisp in screen space. */
@@ -2717,7 +2822,7 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     for (const actor of actors.values()) {
-      if (actor.leaving || !actor.view) continue;
+      if ((actor.leaving && !isLead(actor)) || !actor.view) continue; // a lead keeps its name tag on the way out
       if (actor.isSub && actor.mode !== 'desk') continue;
       let wx = actor.x;
       let wy = actor.y + 3;
@@ -2768,12 +2873,12 @@
     }
     // Skill / rule flash tags above heads.
     for (const actor of actors.values()) {
-      if (!actor.flash || actor.leaving) continue;
+      if (!actor.flash || (actor.leaving && !isLead(actor))) continue;
       const f = actor.flash;
       const h = headTop(actor);
       const p = screenOf(h.x, h.y - 18);
       const style = FLASH_STYLE[f.kind] || FLASH_STYLE.rule;
-      const text = f.kind === 'push' ? 'pushed' : f.kind === 'compact' ? 'context compacted' : f.kind === 'commit' ? trunc(f.name || 'commit', 30) : trunc(f.name.split(':').pop(), 26);
+      const text = f.kind === 'bye' ? f.name : f.kind === 'push' ? 'pushed' : f.kind === 'compact' ? 'context compacted' : f.kind === 'commit' ? trunc(f.name || 'commit', 30) : trunc(f.name.split(':').pop(), 26);
       pill(style.icon + text, p.x, p.y - fontPx - 6 * dpr, fontPx, style.bg, '#1d1530', Math.min(1, (f.until - t) / 400));
     }
   }
@@ -2783,10 +2888,17 @@
   const stage = document.getElementById('stage');
 
   function fitZoom(cw, ch) {
-    // Whole-number zoom keeps pixels perfectly even; below 4x, quarter steps fill a small panel better.
-    const z = Math.min(cw / WORLD_W, ch / WORLD_H);
+    // Whole-number zoom keeps pixels perfectly even; below 4x, fill the pane exactly (no wasted margin).
+    const z = Math.min(cw / view.w, ch / view.h);
     if (z >= 4) return Math.floor(z);
-    return Math.max(0.25, Math.floor(z * 4) / 4);
+    return Math.max(0.25, Math.floor(z * 100) / 100);
+  }
+
+  /** Auto: stack the rooms when that shows the office clearly bigger (a tall, narrow pane). */
+  function pickView(cw, ch) {
+    if (orientation !== 'auto') return VIEWS[orientation];
+    const fit = (v) => Math.min(cw / v.w, ch / v.h);
+    return fit(VIEWS.stacked) > fit(VIEWS.wide) * 1.15 ? VIEWS.stacked : VIEWS.wide;
   }
 
   function layout() {
@@ -2797,9 +2909,15 @@
       canvas.width = cw;
       canvas.height = ch;
     }
+    const next = pickView(cw, ch);
+    if (next !== view) {
+      view = next;
+      pan = { x: 0, y: 0 };
+      renderOrientation();
+    }
     zoom = userZoom ? Math.max(0.25, userZoom) : fitZoom(cw, ch);
-    const ww = WORLD_W * zoom;
-    const wh = WORLD_H * zoom;
+    const ww = view.w * zoom;
+    const wh = view.h * zoom;
     const maxPanX = Math.max(0, (ww - cw) / 2);
     const maxPanY = Math.max(0, (wh - ch) / 2);
     pan.x = Math.max(-maxPanX, Math.min(maxPanX, pan.x));
@@ -2834,7 +2952,19 @@
 
   function worldFromEvent(e) {
     const r = canvas.getBoundingClientRect();
-    return { x: ((e.clientX - r.left) * dpr - offX) / zoom, y: ((e.clientY - r.top) * dpr - offY) / zoom };
+    const vx = ((e.clientX - r.left) * dpr - offX) / zoom;
+    const vy = ((e.clientY - r.top) * dpr - offY) / zoom;
+    for (const s of view.segs) {
+      if (vx >= s.dx && vx < s.dx + s.sw && vy >= s.dy && vy < s.dy + WORLD_H) return { x: vx - s.dx + s.sx, y: vy - s.dy };
+    }
+    return { x: -1000, y: -1000 }; // between or beside the strips
+  }
+
+  /** Paint the world canvas onto the screen, one strip at a time. */
+  function blitWorld() {
+    for (const s of view.segs) {
+      ctx.drawImage(world, s.sx, 0, s.sw, WORLD_H, offX + s.dx * zoom, offY + s.dy * zoom, s.sw * zoom, WORLD_H * zoom);
+    }
   }
 
   function hitTest(wp) {
@@ -3131,6 +3261,34 @@
   };
 
   document.getElementById('settingsBtn').onclick = () => vscode.postMessage({ type: 'openSettings' });
+
+  // Orientation switch: Auto → Wide → Stacked. The icon shows the arrangement in use; "A" marks auto.
+  const orientBtn = document.getElementById('orientBtn');
+  const ORIENT_ICON = {
+    wide: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="4" width="8" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="10.5" y="4" width="4.5" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+    stacked: '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="1" width="10" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="4" y="9.5" width="8" height="5.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>',
+  };
+  const ORIENT_LABEL = { auto: 'Auto', wide: 'Wide: office and lounge side by side', stacked: 'Stacked: office above the lounge' };
+  function renderOrientation() {
+    if (!orientBtn) return;
+    orientBtn.innerHTML = ORIENT_ICON[view.id] + (orientation === 'auto' ? '<span class="orient-auto">A</span>' : '');
+    const now = orientation === 'auto' ? `Auto (${view.id === 'stacked' ? 'stacked' : 'wide'} for this pane's shape)` : ORIENT_LABEL[orientation];
+    orientBtn.title = `Orientation: ${now}. Click to switch`;
+    orientBtn.setAttribute('aria-label', orientBtn.title);
+  }
+  function setOrientation(o) {
+    if (!ORIENTATIONS.includes(o) || o === orientation) return;
+    orientation = o;
+    renderOrientation();
+  }
+  if (orientBtn) {
+    orientBtn.onclick = () => {
+      const next = ORIENTATIONS[(ORIENTATIONS.indexOf(orientation) + 1) % ORIENTATIONS.length];
+      setOrientation(next); // switch at once, then save it
+      vscode.postMessage({ type: 'setOrientation', orientation: next });
+    };
+  }
+  renderOrientation();
   const hooksBtn = document.getElementById('hooks');
   hooksBtn.onclick = () => vscode.postMessage({ type: 'installHooks' });
 
@@ -3384,6 +3542,7 @@
         officeName = String(m.officeName || '');
         soundOn = m.sound !== false;
         hooksBtn.hidden = !!m.hooks;
+        if (m.orientation) setOrientation(m.orientation);
         renderSound();
         break;
       case 'agents':
@@ -3431,11 +3590,11 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(world, offX, offY, WORLD_W * zoom, WORLD_H * zoom);
+    blitWorld();
     drawOfficeName();
     drawDepartmentNames();
     drawBubbles(t);
-    ctx.drawImage(world, offX, offY, WORLD_W * zoom, WORLD_H * zoom);
+    blitWorld();
     drawTeamLines(t);
     drawLabels(t);
     requestAnimationFrame(frame);
@@ -3461,7 +3620,8 @@
     /** World px -> client px (for tests). */
     toClient(wx, wy) {
       const r = canvas.getBoundingClientRect();
-      return { x: r.left + (offX + wx * zoom) / dpr, y: r.top + (offY + wy * zoom) / dpr };
+      const p = screenOf(wx, wy);
+      return { x: r.left + p.x / dpr, y: r.top + p.y / dpr };
     },
   };
 })();
