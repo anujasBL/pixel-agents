@@ -1,4 +1,4 @@
-// Pixel Office: procedural pixel-art sprites (characters, furniture, icons).
+// Pixel HQ: procedural pixel-art sprites (characters, furniture, icons).
 // Everything is drawn with rectangles on small offscreen canvases, then given a
 // 1px dark outline automatically, and cached.
 (function () {

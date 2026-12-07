@@ -182,13 +182,13 @@ export class AgentManager implements vscode.Disposable {
     else if (channel === 'chat') void openClaudeChat(a.sessionId);
     else {
       vscode.window.showInformationMessage(
-        `"${this.displayName(a)}" runs in a terminal outside Pixel Office, so it can't be opened from here.`,
+        `"${this.displayName(a)}" runs in a terminal outside Pixel HQ, so it can't be opened from here.`,
       );
     }
   }
 
   /**
-   * Send a message. A Pixel Office terminal gets it typed in and submitted (Claude Code queues it while
+   * Send a message. A Pixel HQ terminal gets it typed in and submitted (Claude Code queues it while
    * busy). A chat tab is opened with the message ready to send. Returns a note for the office to show.
    */
   sendPrompt(id: string, text: string): string {
@@ -207,7 +207,7 @@ export class AgentManager implements vscode.Disposable {
       void openClaudeChat(a.sessionId, msg);
       return 'Opened its chat with your message: press Enter there to send';
     }
-    return "Can't send: it runs in a terminal outside Pixel Office";
+    return "Can't send: it runs in a terminal outside Pixel HQ";
   }
 
   /** Interrupt the current turn: Esc in its terminal. A chat tab has no command for it: open the tab. */
@@ -223,7 +223,7 @@ export class AgentManager implements vscode.Disposable {
       void openClaudeChat(a.sessionId);
       return 'Opened its chat: press Esc there to stop it';
     }
-    return "Can't stop it from here: it runs in a terminal outside Pixel Office";
+    return "Can't stop it from here: it runs in a terminal outside Pixel HQ";
   }
 
   /** Start following an agent's transcript for its chat window; the history is sent at once. */

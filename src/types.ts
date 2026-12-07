@@ -75,7 +75,7 @@ export interface AgentView extends ActivityView {
   model?: string;
   /** The latest test run seen in a shell command. */
   test?: TestRun;
-  /** How to reach it: its Pixel Office terminal, its Claude Code chat tab, or neither (another terminal). */
+  /** How to reach it: its Pixel HQ terminal, its Claude Code chat tab, or neither (another terminal). */
   channel: 'terminal' | 'chat' | 'none';
   /** A permission request waiting for an answer from the office. */
   approval?: PendingApproval;

@@ -1,4 +1,4 @@
-# Pixel Office for Claude Code
+# Pixel HQ for Claude Code
 
 A tiny pixel-art office in your VS Code panel where every Claude Code agent is a character.
 Agents waiting for you relax in the **lounge**; when you give one a task it hurries to its **desk**
@@ -20,7 +20,7 @@ needs your approval, and heads back to the lounge when it's done.
 - **Going home.** When a session ends, its lead waves goodbye ("👋 going home") and walks out of the green exit in
   the office's left wall. Unshipped commits still land in the outbox. Its desk is freed and forgotten:
   a new session gets a fresh seat. A session ends when:
-  - its Pixel Office terminal is closed;
+  - its Pixel HQ terminal is closed;
   - its Claude Code chat tab is closed (matched by the tab's title; if two open sessions share a title,
     the idle timeout decides);
   - Claude Code reports `SessionEnd` (needs **Precise status** hooks; also covers the sidebar and other terminals);
@@ -102,9 +102,9 @@ needs your approval, and heads back to the lounge when it's done.
 - **Settings.** The ⚙ button in the toolbar opens switches for the chime, action tones, background music,
   speech bubbles, the leads table, day and night, paper planes and rockets, sessions started elsewhere,
   and approving from the office.
-  Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel Office: Open Settings*)
+  Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
   opens the full list.
-- **Office layout.** The **Layout** button in the toolbar (or *Pixel Office: Change Office Layout*)
+- **Office layout.** The **Layout** button in the toolbar (or *Pixel HQ: Change Office Layout*)
   picks the furniture; each option shows a small floor plan in your department colours:
   - **Team tables** (default): two shared 4-seat tables per department, 8 seats each. Two sit facing
     you behind laptops, two with their backs to you, their screens showing what they're doing. The
@@ -114,7 +114,7 @@ needs your approval, and heads back to the lounge when it's done.
   - **Cubicles**: desks with partition walls trimmed in the department colour, 3 per department.
 
   The choice is saved in `pixelOffice.layout`; each layout remembers its own seats.
-- **Orientation.** The switch next to **Layout** (or *Pixel Office: Change Office Orientation*) arranges the
+- **Orientation.** The switch next to **Layout** (or *Pixel HQ: Change Office Orientation*) arranges the
   two rooms: **Wide** (office and lounge side by side) or **Stacked** (office on top, lounge underneath),
   which suits a tall pane beside the Claude Code chat. **Auto** (default, marked "A") picks whichever shows
   the office bigger for the pane's shape, and changes as you resize. Saved in `pixelOffice.orientation`.
@@ -141,11 +141,11 @@ needs your approval, and heads back to the lounge when it's done.
 - **Tooltip** lists the skills used (with counts), MCP servers used (with counts and the last tool),
   and the rules & instruction files loaded in the session.
 - **Office name.** A nameplate on the office wall and the panel title show the office's name
-  (default: the workspace name). Click the sign, or run **Pixel Office: Rename Office**, to change it;
+  (default: the workspace name). Click the sign, or run **Pixel HQ: Rename Office**, to change it;
   it is saved in the workspace settings as `pixelOffice.officeName`.
 - **Context meter** in each chip and tooltip (tokens used vs. context window).
 - **Talk to your agents.** Click a lead (or a teammate working for it) to open its card:
-  - **Open terminal / Open chat** jumps to where the session runs: its Pixel Office terminal, or its
+  - **Open terminal / Open chat** jumps to where the session runs: its Pixel HQ terminal, or its
     Claude Code chat tab (reopened if you closed the tab).
   - **Message** sends a prompt. A terminal agent gets it at once and says "You: …" in a blue bubble.
     A chat-tab agent opens its chat with the message filled in: press Enter there to send it.
@@ -174,7 +174,7 @@ needs your approval, and heads back to the lounge when it's done.
 ## How it works
 
 Claude Code writes every session to `~/.claude/projects/<project-slug>/<session-id>.jsonl`.
-Pixel Office tails those files (no network, nothing is sent anywhere) and derives state from:
+Pixel HQ tails those files (no network, nothing is sent anywhere) and derives state from:
 
 | Transcript record | Meaning |
 |---|---|
@@ -190,24 +190,24 @@ Pixel Office tails those files (no network, nothing is sent anywhere) and derive
 
 ### Precise status (optional hooks)
 
-The transcript has no record for "waiting for permission". Without hooks, Pixel Office guesses:
+The transcript has no record for "waiting for permission". Without hooks, Pixel HQ guesses:
 a tool call with no result for `pixelOffice.permissionTimeoutSeconds` (default 7 s) is shown as
 "Probably waiting for approval". A long build can trigger this guess even though no approval is needed.
 
-For exact status, click **Precise status** in the toolbar (or run **Pixel Office: Install Claude Code Hooks**).
+For exact status, click **Precise status** in the toolbar (or run **Pixel HQ: Install Claude Code Hooks**).
 This copies a small Node script to `~/.pixel-office/hook.js` and registers it in `~/.claude/settings.json`
 for `UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest`, `SessionStart` and `SessionEnd`. A backup of
 your settings is saved as `settings.json.pixel-office-backup`. The script appends a status line to
 `~/.pixel-office/events.jsonl` and exits 0 straight away, so it doesn't change what Claude does.
 Hooks also let an agent follow its terminal across `/clear`, and send a lead home the moment its session ends.
 If you installed hooks before 0.13, click **Precise status** again: the button reappears whenever the
-installed hooks are out of date. Remove them with **Pixel Office: Remove Claude Code Hooks**.
+installed hooks are out of date. Remove them with **Pixel HQ: Remove Claude Code Hooks**.
 Hooks need `node` on your PATH.
 
 #### Approve from the office
 
 Turn on **Approve from the office** in ⚙ (`pixelOffice.approveFromOffice`, off by default; it needs the
-hooks above). Then, while the Pixel Office panel is **visible**, a permission request waits for your
+hooks above). Then, while the Pixel HQ panel is **visible**, a permission request waits for your
 answer in the office for up to `pixelOffice.approvalWaitSeconds` (default 30 s) before Claude Code
 shows its usual dialog. Your answer goes back through a file in `~/.pixel-office/decisions/`.
 
@@ -228,7 +228,7 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 | `pixelOffice.departmentOverrides` | `{}` | Put agents in departments yourself, e.g. `{ "code-reviewer": "QA" }` |
 | `pixelOffice.claudeCommand` | `claude` | Command that starts Claude Code |
 | `pixelOffice.claudeArgs` | | Extra arguments, e.g. `--model opus` |
-| `pixelOffice.showExternalSessions` | `true` | Show sessions started outside Pixel Office |
+| `pixelOffice.showExternalSessions` | `true` | Show sessions started outside Pixel HQ |
 | `pixelOffice.externalIdleMinutes` | `15` | Remove idle external sessions after this long |
 | `pixelOffice.permissionTimeoutSeconds` | `7` | Approval guess without hooks; `0` disables it |
 | `pixelOffice.sound` | `true` | Chime when an agent needs you or finishes |
@@ -247,11 +247,11 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 
 ```bash
 npm install
-npm run package          # compiles and produces pixel-office-0.1.0.vsix
-code --install-extension pixel-office-0.1.0.vsix
+npm run package          # compiles and produces pixel-hq-<version>.vsix
+code --install-extension pixel-hq-<version>.vsix
 ```
 
-Then open the **Pixel Office** tab in the bottom panel (or run **Pixel Office: Show Office**).
+Then open the **Pixel HQ** tab in the bottom panel (or run **Pixel HQ: Show Office**).
 
 ### Develop
 
@@ -265,8 +265,3 @@ Then open the **Pixel Office** tab in the bottom panel (or run **Pixel Office: S
 - The office takes 55% of the floor and the lounge 45%. The office seats 40 with team tables (60 in the bullpen, 15 with desks or cubicles); the lounge holds about 55 agents comfortably and 95 at a squeeze. Big rosters get crowded: set `pixelOffice.agentRoster` to `project` or `off`. A called agent whose department column is full takes the nearest free desk, or stands beside its caller's desk if none is free. A department with more busy agents than seats overflows into its neighbours' seats.
 - Without hooks, a `/clear` is followed only if that agent's terminal is the focused one when the new session starts.
 - Transcript format details are internal to Claude Code and may change between versions.
-
-## Credits
-
-Inspired by [Pixel Agents](https://github.com/pixel-agents-hq/pixel-agents) by Pablo De Lucca.
-This is an independent implementation; all art here is drawn procedurally in `media/sprites.js`.
