@@ -264,7 +264,7 @@
   function face(R, p, eyes) {
     R(3, 3, 10, 9, p.skin);
     const ey = eyes === 'down' ? 8 : 7;
-    if (eyes === 'blink') {
+    if (eyes === 'blink' || eyes === 'yawn') {
       R(5, 8, 1, 1, EYE);
       R(10, 8, 1, 1, EYE);
     } else {
@@ -274,7 +274,8 @@
     const blush = mix(p.skin, '#ff6b7a', 0.35);
     R(4, 10, 1, 1, blush);
     R(11, 10, 1, 1, blush);
-    R(7, 10, 2, 1, shade(p.skin, -0.3));
+    if (eyes === 'yawn') R(7, 9, 2, 3, '#6b2b2b'); // wide open mouth: the context window is nearly full
+    else R(7, 10, 2, 1, shade(p.skin, -0.3));
   }
 
   function torsoFront(R, p) {
@@ -323,6 +324,9 @@
       R(12, 12, 2, 3, S);
       R(3, 16, 2, 2, K);
       R(11, 16, 2, 2, K);
+    } else if (v.arms === 'folder' || v.arms === 'manual') {
+      R(2, 12, 2, 3, S); // the folder itself is drawn after the face, below
+      R(12, 12, 2, 3, S);
     } else if (v.arms === 'read') {
       R(2, 12, 2, 3, S);
       R(12, 12, 2, 3, S);
@@ -346,6 +350,22 @@
     }
     face(R, p, v.eyes);
     hairFront(R, p);
+    if (v.arms === 'folder' || v.arms === 'manual') {
+      // A rule folder (manila) or skill manual (gold, with a star) held up to the chin, above any desk edge.
+      const folder = v.arms === 'folder';
+      R(3, 9, 10, 7, folder ? '#d9a94e' : '#e0a92a');
+      R(4, 10, 8, 5, folder ? '#f2d184' : '#ffd166');
+      if (folder) {
+        R(3, 8, 4, 1, '#d9a94e'); // tab
+        R(5, 11, 6, 1, '#b8893a');
+        R(5, 13, 5, 1, '#b8893a');
+      } else {
+        R(7, 10, 2, 4, '#fff6d6');
+        R(6, 11, 4, 1, '#fff6d6');
+      }
+      R(2, 12, 2, 3, K);
+      R(12, 12, 2, 3, K);
+    }
   }
 
   function drawBack(R, p, v) {
@@ -364,7 +384,7 @@
     R(4, 12, 8, 6, p.shirt);
     R(4, 17, 8, 1, shade(p.shirt, -0.2));
     R(4, 12, 8, 1, shade(p.shirt, -0.1));
-    if (v.arms === 'typeA' || v.arms === 'typeB' || v.arms === 'rest' || v.arms === 'read') {
+    if (['typeA', 'typeB', 'rest', 'read', 'folder', 'manual'].includes(v.arms)) {
       // Seated at a table, seen from behind: forearms reach forward, elbows twitch while typing.
       const a = v.arms === 'typeA';
       const b = v.arms === 'typeB';
@@ -428,9 +448,10 @@
     R(4, 3, 9, 9, p.skin);
     R(13, 7, 1, 2, p.skin);
     const ey = v.eyes === 'down' ? 8 : 7;
-    if (v.eyes === 'blink') R(10, 8, 1, 1, EYE);
+    if (v.eyes === 'blink' || v.eyes === 'yawn') R(10, 8, 1, 1, EYE);
     else R(10, ey, 1, 2, EYE);
-    R(11, 10, 1, 1, shade(p.skin, -0.3));
+    if (v.eyes === 'yawn') R(11, 9, 2, 3, '#6b2b2b');
+    else R(11, 10, 1, 1, shade(p.skin, -0.3));
     R(11, 9, 1, 1, mix(p.skin, '#ff6b7a', 0.35));
     R(7, 7, 1, 2, shade(p.skin, -0.12));
     hairSide(R, p);
@@ -564,6 +585,54 @@
       R(1, 1, 8, 2, '#aeb6c4');
       R(4, 1, 2, 2, '#c7cdd8');
       R(0, 4, 10, 1, '#6f7889');
+    });
+  }
+
+  /** Filing cabinet for rules, 14 x 28: three drawers with handles and label slots. */
+  function fileCabinet() {
+    return cached('fileCabinet', 14, 28, (R) => {
+      const body = '#8a93a6', dark = '#6c7488', light = '#a9b1c2';
+      R(0, 0, 14, 28, dark);
+      R(0, 0, 14, 2, light);
+      for (let i = 0; i < 3; i++) {
+        const y = 3 + i * 8;
+        R(1, y, 12, 7, body);
+        R(1, y, 12, 1, shade(body, 0.12));
+        R(4, y + 2, 6, 2, '#e8e2cc'); // label slot
+        R(5, y + 2, 2, 1, '#b9b29a');
+        R(5, y + 5, 4, 1, '#d8dde6'); // handle
+      }
+      R(0, 27, 14, 1, '#3d4250');
+    });
+  }
+
+  /** Skills library bookcase, 16 x 30: binders and manuals on three shelves, a star on top. */
+  function skillShelf() {
+    return cached('skillShelf', 16, 30, (R) => {
+      const wood = '#7a5a40', back = '#4d3a2b';
+      R(0, 0, 16, 30, wood);
+      R(0, 0, 16, 1, shade(wood, 0.18));
+      R(1, 3, 14, 26, back);
+      const colors = ['#5b6cd9', '#e0a92a', '#2e9e6a', '#c2473f', '#7d4fc2', '#3fa7d6', '#ee6fa0'];
+      for (let s = 0; s < 3; s++) {
+        const y = 3 + s * 9;
+        let x = 1;
+        let k = s * 3;
+        while (x < 15) {
+          const w = 2 + ((k * 7) % 2);
+          const h = 6 + ((k * 5) % 2);
+          const col = colors[k % colors.length];
+          R(x, y + 8 - h, Math.min(w, 15 - x), h, col);
+          R(x, y + 8 - h + 1, 1, 1, shade(col, 0.35)); // spine shine
+          x += w;
+          k++;
+        }
+        R(1, y + 8, 14, 1, shade(wood, -0.12)); // shelf board
+      }
+      // gold star on the top board
+      R(7, 0, 2, 1, '#ffd166');
+      R(6, 1, 4, 1, '#ffd166');
+      R(7, 2, 2, 1, '#ffd166');
     });
   }
 
@@ -749,13 +818,63 @@
     });
   }
 
+  /** Wall clock face, 12 x 12. The hands are drawn live by the caller (real local time), centred on (5, 5). */
   function clockSprite() {
     return cached('clock', 12, 12, (R) => {
       R(2, 0, 8, 12, '#f5f1e6');
       R(0, 2, 12, 8, '#f5f1e6');
       R(1, 1, 10, 10, '#f5f1e6');
-      R(5, 2, 1, 4, '#2b2f3a');
-      R(6, 5, 3, 1, '#2b2f3a');
+      R(5, 1, 1, 1, '#9aa3b4');
+      R(5, 9, 1, 1, '#9aa3b4');
+      R(1, 5, 1, 1, '#9aa3b4');
+      R(9, 5, 1, 1, '#9aa3b4');
+    });
+  }
+
+  /** Office printer on a cabinet, 16 x 22. Pages and the status light are drawn live. */
+  function printer() {
+    return cached('printer', 16, 22, (R) => {
+      R(3, 0, 10, 3, '#f5f1e6'); // paper in the feed tray
+      R(3, 0, 10, 1, '#ffffff');
+      R(0, 2, 16, 8, '#c3c8d4');
+      R(0, 2, 16, 1, '#dfe3ea');
+      R(1, 3, 9, 2, '#aeb6c4');
+      R(11, 3, 4, 2, '#5d6479'); // control panel
+      R(2, 6, 12, 1, '#2b2f3a'); // output slot
+      R(2, 7, 12, 2, '#aeb6c4'); // output tray
+      R(0, 10, 16, 12, '#9aa3b4');
+      R(0, 10, 16, 1, '#b5bcc9');
+      R(1, 15, 14, 1, '#7d8597');
+      R(6, 12, 4, 1, '#5d6479');
+      R(6, 17, 4, 1, '#5d6479');
+    });
+  }
+
+  /** Pedestal for the web globe, 14 x 28; the globe itself (rows 0-9) is drawn live so it can spin. */
+  function globeStand() {
+    return cached('globeStand', 14, 28, (R) => {
+      R(5, 9, 4, 2, '#b0782b'); // brass collar
+      R(3, 11, 8, 3, '#6b4a32');
+      R(3, 11, 8, 1, '#8a6446');
+      R(5, 14, 4, 11, '#5a3d28');
+      R(6, 14, 1, 11, '#7a5a40');
+      R(2, 25, 10, 3, '#3f2b1d');
+      R(2, 25, 10, 1, '#5a3d28');
+    });
+  }
+
+  /** "Ship it" outbox: an open crate, 16 x 11, with an up arrow. Parcels inside are drawn live behind it. */
+  function outbox() {
+    return cached('outbox', 16, 11, (R) => {
+      R(0, 0, 16, 11, '#b0782b');
+      R(0, 0, 16, 1, '#d19a4c');
+      R(0, 5, 16, 1, '#8f5f22');
+      R(1, 1, 1, 9, '#8f5f22');
+      R(14, 1, 1, 9, '#8f5f22');
+      R(5, 2, 6, 7, '#f5f1e6');
+      R(7, 3, 2, 1, '#e5584f');
+      R(6, 4, 4, 1, '#e5584f');
+      R(7, 5, 2, 3, '#e5584f');
     });
   }
 
@@ -1142,6 +1261,9 @@
     skill: ['##...##', '#.#.#.#', '#..#..#', '#..#..#', '#..#..#', '##.#.##', '..###..'],
     rule: ['..###..', '.#.....', '..##...', '.#..#..', '..##...', '....#..', '.###...'],
     mcp: ['.#...#.', '.#...#.', '#######', '#######', '.#####.', '...#...', '...#...'],
+    commit: ['.#####.', '#..#..#', '#######', '#..#..#', '#..#..#', '#..#..#', '#######'],
+    push: ['...#...', '..###..', '..#.#..', '..###..', '.#####.', '#.###.#', '..#.#..'],
+    compact: ['#######', '#.....#', '#######', '#.....#', '#.###.#', '#.....#', '#######'],
   };
 
   const BUBBLE_STYLE = {
@@ -1150,6 +1272,9 @@
     alert: { bg: '#ffcc4d', fg: '#3a2a00' },
     question: { bg: '#8fd3ff', fg: '#0c2f4a' },
     done: { bg: '#b6f0c2', fg: '#11401f' },
+    commit: { bg: '#f2d9a6', fg: '#4a3000' },
+    push: { bg: '#ffc7a8', fg: '#5a1e00' },
+    compact: { bg: '#c9e7ff', fg: '#0c2f4a' },
     default: { bg: '#fbfcfd', fg: '#2b2f3a' },
   };
 
@@ -1226,5 +1351,10 @@
     teamTable,
     laptopBack,
     chairBack,
+    fileCabinet,
+    skillShelf,
+    printer,
+    globeStand,
+    outbox,
   };
 })();

@@ -20,6 +20,7 @@
     <div class="spacer"></div>
     <button id="layoutBtn" class="ghost" title="Change the office layout" aria-haspopup="true">Layout</button>
     <button id="hooks" class="ghost" hidden>Precise status</button>
+    <button id="settingsBtn" class="icon" title="Pixel Office settings" aria-label="Pixel Office settings"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
     <button id="sound" class="icon"></button>
     <button id="zoomOut" class="icon">−</button>
     <button id="zoomFit" class="icon">⤢</button>
@@ -63,6 +64,21 @@
   <button id="callAgent">Call agent</button>
   <button id="agentDone">Agent done</button>
   <button id="toggleDepts">Departments</button>
+  <br>
+  <button id="writeDoc">Write doc</button>
+  <button id="webEv">Web</button>
+  <button id="searchEv">Search</button>
+  <button id="termEv">Terminal</button>
+  <button id="longThink">Long think</button>
+  <button id="permEv">Permission</button>
+  <button id="testRun">Tests ▶</button>
+  <button id="testPass">Tests ✓</button>
+  <button id="testFail">Tests ✗</button>
+  <button id="commitEv">Commit</button>
+  <button id="pushEv">Push</button>
+  <button id="compactEv">Compact</button>
+  <button id="models">Models</button>
+  <button id="hourBtn">Hour: now</button>
 </div>
 <script>
   // Fake extension host: answers the webview like the real extension would.
@@ -129,6 +145,7 @@
           { name: 'devops-sprint-planner', label: 'devops sprint planner', description: 'Plans DevOps sprints', scope: 'user' },
         ] });
       }
+      if (m.type === 'openSettings') alert('Would open Settings filtered to @ext:local.pixel-office');
       if (m.type === 'setLayout') {
         sessionStorage.setItem('layout', m.layout);
         location.reload();
@@ -194,6 +211,35 @@
   document.getElementById('agentDone').onclick = () => { fake.agents[2].subagents = (fake.agents[2].subagents || []).slice(1); sendAgents(); };
   document.getElementById('toggleDepts').onclick = () => { deptsOn = !deptsOn; sendRoster(); };
   document.getElementById('removeOne').onclick = () => { fake.agents.pop(); sendAgents(); };
+  // Visual events, all on the first agent (Ada) unless noted.
+  const on = (id, fn) => { document.getElementById(id).onclick = () => { fn(fake.agents[0]); sendAgents(); }; };
+  const ev = (a, kind, name) => { a.events = [...a.events, { kind, name, at: Date.now() }]; };
+  let docs = 0;
+  on('writeDoc', (a) => setState(a, { status: 'tool', activity: 'type', icon: 'edit', label: 'Writing', detail: ['README.md', 'CHANGELOG.md', 'design-notes.md'][docs++ % 3] }));
+  on('webEv', (a) => setState(a, STATES[8]));
+  on('searchEv', (a) => setState(a, STATES[7]));
+  on('termEv', (a) => setState(a, STATES[4]));
+  on('longThink', (a) => { window.__pixelOffice.TUNE.longThinkMs = 3000; setState(a, STATES[2]); });
+  on('permEv', (a) => setState(a, STATES[3]));
+  on('testRun', (a) => { a.test = { state: 'running', command: 'npm test', at: Date.now() }; setState(a, STATES[4]); });
+  on('testPass', (a) => { a.test = { state: 'passed', command: 'npm test', at: Date.now() }; });
+  on('testFail', (a) => { a.test = { state: 'failed', command: 'npm test', at: Date.now() }; });
+  let commits = 0;
+  on('commitEv', (a) => ev(a, 'commit', ['feat: add the printer', 'fix: globe spin', 'docs: README'][commits++ % 3]));
+  on('pushEv', (a) => ev(a, 'push', 'push'));
+  on('compactEv', (a) => { ev(a, 'compact', 'context'); a.contextUsed = 30000; });
+  document.getElementById('models').onclick = () => {
+    const M = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'];
+    fake.agents.forEach((a, i) => { a.model = M[i % M.length]; });
+    sendAgents();
+  };
+  const HOURS = [null, 6, 12, 18.6, 19.6, 23];
+  let hourIdx = 0;
+  document.getElementById('hourBtn').onclick = (e) => {
+    const h = HOURS[++hourIdx % HOURS.length];
+    window.__pixelOffice.setHour(h);
+    e.target.textContent = 'Hour: ' + (h == null ? 'now' : h);
+  };
 </script>
 <script src="../media/sprites.js"></script>
 <script src="../media/office.js"></script>

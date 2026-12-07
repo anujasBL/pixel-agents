@@ -155,8 +155,33 @@
   /** Shared MCP server rack in the office, against the partition. */
   const RACK = { tiles: [[21, 9], [21, 10]], x: 21 * T + 1, y: 11 * T - 32, w: 14, h: 32 };
 
+  /**
+   * Shared office equipment. An agent walks to the approach tile, faces it, uses it and goes back to its seat.
+   * Back-right corner: a filing cabinet of rules and a bookcase of skill manuals (fetched, then read at the seat).
+   * Front wall: a printer for docs the agent writes, a web globe for browsing, the "Ship it" outbox for commits.
+   * Back wall: the whiteboard, where long thinks get worked out. One user at a time each.
+   */
+  const RESOURCES = {
+    rule: { tile: [21, 3], approach: [21, 4], face: 'up', x: 21 * T + 1, y: 4 * T - 30, w: 14, h: 28, user: null },
+    skill: { tile: [20, 3], approach: [20, 4], face: 'up', x: 20 * T, y: 4 * T - 32, w: 16, h: 30, user: null },
+    printer: { tile: [0, ROWS - 1], approach: [0, ROWS - 2], face: 'down', x: 2, y: ROWS * T - 24, w: 16, h: 22, user: null },
+    outbox: { tile: [11, ROWS - 1], approach: [11, ROWS - 2], face: 'down', x: 11 * T, y: ROWS * T - 15, w: 16, h: 13, user: null },
+    web: { tile: [20, ROWS - 1], approach: [20, ROWS - 2], face: 'down', x: 20 * T + 1, y: ROWS * T - 30, w: 14, h: 28, user: null },
+    board: { tile: null, approach: [4, 3], face: 'up', x: 64, y: 4, w: 46, h: 24, user: null, notes: null },
+  };
+  /** Thinking this long without a break sends an agent to the whiteboard (or pacing, if it's taken). */
+  const TUNE = { longThinkMs: 20_000 };
+  const DOC_FILE = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+
+  // Office-wide happenings: printed docs, parcels waiting to ship, rockets, paper planes.
+  const printLog = []; // { name, who, at }
+  const outbox = { parcels: [], shipped: 0, lastPush: null };
+  const pushes = []; // pushes waiting for a rocket: { who, at }
+  const rockets = [];
+  const planes = [];
+  let hourOverride = null; // preview hook: pretend it's this hour
+
   const PLANTS = [
-    { tile: [21, 3], kind: 1 },
     { tile: [21, ROWS - 1], kind: 0 },
     { tile: [23, 3], kind: 0 },
     { tile: [40, 3], kind: 1 },
@@ -173,6 +198,7 @@
   for (const p of PODS) for (const [x, y] of p.blocks) block(x, y);
   for (const p of PLANTS) block(p.tile[0], p.tile[1]);
   for (const [x, y] of RACK.tiles) block(x, y);
+  for (const r of Object.values(RESOURCES)) if (r.tile) block(r.tile[0], r.tile[1]);
   for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL]) for (const [x, y] of thing.tiles) block(x, y);
   for (const a of ARCADES) block(a.tile[0], a.tile[1]);
   for (let x = 25; x <= 27; x++) {
@@ -383,6 +409,19 @@
       this.lastStatus = null;
       this.flash = null;
       this.flashQueue = [];
+      this.pendingRules = []; // rule / skill names to fetch from the resource corner
+      this.pendingSkills = [];
+      this.errand = null; // { kind, res, items, phase: 'go' | 'use' | 'back', start, until, tile, face }
+      this.errandAfter = 0;
+      this.readUntil = 0;
+      this.readKind = null;
+      this.chores = []; // { kind: 'print' | 'archive' | 'ship', name }
+      this.statusSince = now();
+      this.lastWebAt = 0;
+      this.lastDoc = '';
+      this.lastDocAt = 0;
+      this.paperUntil = 0; // a printed copy lies on the desk until then
+      this.yawnAt = now() + rand(3000, 8000);
       this.lastEventAt = Date.now() - 5000;
     }
 
@@ -633,12 +672,23 @@
       }
       if (!BUSY.has(status)) actor.idleSince = t;
       actor.lastStatus = status;
+      actor.statusSince = t;
     }
 
-    const goal = actor.goal ? actor.goal.kind : null;
+    let goal = actor.goal ? actor.goal.kind : null;
     if (actor.wantsDesk) {
+      if (runErrand(actor, t)) return;
       if (goal !== 'desk' && goal !== 'tile') goToDesk(actor);
       return;
+    }
+    // Done working: a committed parcel still goes to the outbox on the way out; other errands are dropped.
+    if (actor.errand && (actor.errand.kind !== 'ship' || actor.errand.phase === 'back')) endErrand(actor);
+    actor.pendingRules.length = 0;
+    actor.pendingSkills.length = 0;
+    if (actor.chores.length) actor.chores = actor.chores.filter((c) => c.kind === 'ship');
+    if (actor.errand || (actor.chores.length && actor.mode !== 'walk')) {
+      if (runErrand(actor, t, true)) return;
+      goal = actor.goal ? actor.goal.kind : null;
     }
 
     // Waiting for a call: relax in the lounge, now and then grab a coffee, a snack, a game.
@@ -667,6 +717,175 @@
     else if (goal !== 'desk' && actor.desk != null) actor.go({ kind: 'desk' }, STROLL_SPEED); // lounge is full
   }
 
+  /**
+   * Trips away from the seat, most urgent first:
+   *   ship    - a commit: carry a parcel to the "Ship it" outbox (done even if the agent has finished working)
+   *   archive - the conversation was compacted: file a box of old context in the cabinet
+   *   rule / skill - fetch a folder or manual, then read it at the seat (several loaded together: one trip)
+   *   print   - a doc was written: collect the printout, it then lies on the desk
+   *   web     - browsing: stand at the globe while it lasts
+   *   board   - a long think: work it out on the whiteboard, or pace beside the desk if someone has it
+   */
+  function errandCandidates(actor, t, idle) {
+    const v = actor.view || {};
+    const out = [];
+    const chore = (kind, res) => {
+      const i = actor.chores.findIndex((c) => c.kind === kind);
+      if (i >= 0) out.push({ kind, res, take: () => actor.chores.splice(i, 1).map((c) => c.name) });
+    };
+    chore('ship', 'outbox');
+    if (idle) return out;
+    chore('archive', 'rule');
+    if (actor.pendingRules.length) out.push({ kind: 'rule', res: 'rule', take: () => actor.pendingRules.splice(0) });
+    if (actor.pendingSkills.length) out.push({ kind: 'skill', res: 'skill', take: () => actor.pendingSkills.splice(0) });
+    chore('print', 'printer');
+    if (v.status === 'tool' && v.icon === 'web') out.push({ kind: 'web', res: 'web', take: () => [v.detail || ''] });
+    if (v.status === 'thinking' && t - actor.statusSince > TUNE.longThinkMs) out.push({ kind: 'board', res: 'board', take: () => [] });
+    return out;
+  }
+
+  function resourceFree(key, actor) {
+    const u = RESOURCES[key].user && actors.get(RESOURCES[key].user);
+    return !u || u === actor || u.leaving || !u.errand || u.errand.res !== key;
+  }
+
+  function startErrand(actor, t, idle) {
+    for (const c of errandCandidates(actor, t, idle)) {
+      let kind = c.kind;
+      let res = c.res;
+      if (!resourceFree(res, actor)) {
+        if (kind !== 'board' || actor.desk == null) continue; // someone's at it: wait your turn
+        kind = 'pace';
+        res = null;
+      }
+      const r = res ? RESOURCES[res] : null;
+      if (r) r.user = actor.id;
+      const tile = r ? r.approach : STATIONS[actor.desk].helperSpot;
+      const face = r ? r.face : 'left';
+      actor.errand = { kind, res, items: c.take(), phase: 'go', start: 0, until: 0, tile, face, idle };
+      if (kind === 'archive') actor.carry = { kind: 'box', until: Infinity };
+      if (kind === 'ship') actor.carry = { kind: 'parcel', until: Infinity };
+      actor.go({ kind: 'tile', tile, face }, idle ? STROLL_SPEED : HURRY_SPEED);
+      return true;
+    }
+    return false;
+  }
+
+  function useTime(e) {
+    switch (e.kind) {
+      case 'rule':
+      case 'skill':
+        return 1500 + 450 * Math.min(4, e.items.length);
+      case 'archive':
+        return 2200;
+      case 'print':
+        return 2600;
+      case 'ship':
+        return 1300;
+      case 'web':
+        return 2500;
+      case 'board':
+        return 5000;
+      default:
+        return 1400; // pace
+    }
+  }
+
+  /** Web and whiteboard trips last as long as the browsing or thinking does. */
+  function stillUsing(actor, e, t) {
+    const v = actor.view || {};
+    if (e.kind === 'web') return t - e.start < 40_000 && ((v.status === 'tool' && v.icon === 'web') || t - actor.lastWebAt < 3000);
+    if (e.kind === 'board') return t - e.start < 90_000 && v.status === 'thinking';
+    return false;
+  }
+
+  /** Returns true while the actor is busy with a trip. idle: the agent has finished working. */
+  function runErrand(actor, t, idle) {
+    const e = actor.errand;
+    if (!e) {
+      if (idle ? actor.mode === 'walk' : actor.mode !== 'desk' || actor.desk == null || t < actor.errandAfter) return false;
+      return startErrand(actor, t, idle);
+    }
+    if (idle) e.idle = true;
+    if (e.phase === 'go') {
+      if (actor.mode === 'stand') {
+        e.phase = 'use';
+        e.start = t;
+        e.until = t + useTime(e);
+        const who = actor.view ? actor.view.name : '';
+        if (e.kind === 'ship') {
+          actor.carry = null;
+          outbox.parcels.push({ msg: e.items[0] || '', who, at: Date.now() });
+        }
+        if (e.kind === 'archive') actor.carry = null;
+        if (e.kind === 'print') {
+          printLog.unshift({ name: e.items[0] || '', who, at: Date.now() });
+          printLog.length = Math.min(printLog.length, 8);
+        }
+      } else if (actor.mode !== 'walk') {
+        actor.go({ kind: 'tile', tile: e.tile, face: e.face }, HURRY_SPEED);
+      }
+      return true;
+    }
+    if (e.phase === 'use') {
+      if (t < e.until || stillUsing(actor, e, t)) return true;
+      if (e.res && RESOURCES[e.res].user === actor.id) RESOURCES[e.res].user = null;
+      if (e.kind === 'rule') actor.carry = { kind: 'folder', until: Infinity };
+      if (e.kind === 'skill') actor.carry = { kind: 'manual', until: Infinity };
+      if (e.kind === 'print') actor.carry = { kind: 'pages', until: Infinity };
+      if (e.idle || actor.desk == null) {
+        // Finished working meanwhile: no need to go back to the desk.
+        actor.errand = null;
+        actor.goal = null;
+        return false;
+      }
+      e.phase = 'back';
+      actor.go({ kind: 'desk' }, HURRY_SPEED);
+      return true;
+    }
+    // back
+    if (actor.mode === 'desk') {
+      actor.carry = null;
+      if (e.kind === 'rule' || e.kind === 'skill') {
+        actor.readUntil = t + 2600 + 400 * Math.min(4, e.items.length);
+        actor.readKind = e.kind;
+      }
+      if (e.kind === 'print') actor.paperUntil = t + 45_000;
+      actor.errand = null;
+      actor.errandAfter = t + (e.kind === 'pace' ? 2500 : 5000);
+    } else if (actor.mode !== 'walk') {
+      actor.go({ kind: 'desk' }, HURRY_SPEED);
+    }
+    return true;
+  }
+
+  const ERRAND_CARRY = new Set(['folder', 'manual', 'pages', 'box', 'parcel']);
+
+  function endErrand(actor) {
+    const e = actor.errand;
+    if (e && e.res && RESOURCES[e.res].user === actor.id) RESOURCES[e.res].user = null;
+    if (actor.carry && ERRAND_CARRY.has(actor.carry.kind)) actor.carry = null;
+    actor.errand = null;
+  }
+
+  /** Doc writes queue a print run; browsing is timed so the globe visit lasts as long as it does. */
+  function noteWork(actor, v) {
+    if (v.status !== 'tool') return;
+    const t = now();
+    if (v.icon === 'web') actor.lastWebAt = t;
+    if (v.icon !== 'edit' || !v.detail || !DOC_FILE.test(v.detail)) return;
+    if (v.detail === actor.lastDoc && t - actor.lastDocAt < 120_000) return;
+    actor.lastDoc = v.detail;
+    actor.lastDocAt = t;
+    if (actor.chores.length < 6 && !actor.chores.some((c) => c.kind === 'print' && c.name === v.detail)) actor.chores.push({ kind: 'print', name: v.detail });
+  }
+
+  /** A paper plane from one agent to another: a call for help, or a report back. */
+  function sendPlane(from, to, report) {
+    if (!from || !to || firstSync) return;
+    planes.push({ from: { x: from.x, y: from.y - 18 }, to, start: now(), report });
+  }
+
   function subPalette(parentPalette, id) {
     let h = 0;
     for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
@@ -679,7 +898,16 @@
   function queueEvents(actor, view) {
     const evs = view.events || [];
     const cutoff = Date.now() - 15_000;
-    for (const e of evs) if (e.at > actor.lastEventAt && e.at > cutoff) actor.flashQueue.push(e);
+    for (const e of evs) {
+      if (!(e.at > actor.lastEventAt && e.at > cutoff)) continue;
+      actor.flashQueue.push(e);
+      const pending = e.kind === 'rule' ? actor.pendingRules : e.kind === 'skill' ? actor.pendingSkills : null;
+      if (pending && !pending.includes(e.name) && pending.length < 6) pending.push(e.name);
+      const count = (kind) => actor.chores.filter((c) => c.kind === kind).length;
+      if (e.kind === 'compact' && count('archive') < 1) actor.chores.push({ kind: 'archive', name: e.name });
+      if (e.kind === 'commit' && count('ship') < 4) actor.chores.push({ kind: 'ship', name: e.name });
+      if (e.kind === 'push') pushes.push({ who: view.name, at: now() });
+    }
     for (const e of evs) actor.lastEventAt = Math.max(actor.lastEventAt, e.at);
     if (actor.flashQueue.length > 4) actor.flashQueue.splice(0, actor.flashQueue.length - 4);
   }
@@ -725,6 +953,7 @@
 
     for (const [id, actor] of actors) {
       if (!wanted.has(id) && !actor.leaving) {
+        if (actor.parentId) sendPlane(actor, actors.get(actor.parentId), true); // a helper hands in its work
         actor.leaving = true;
         if (actor.desk != null && deskOwner[actor.desk] === actor.id) deskOwner[actor.desk] = null;
         actor.desk = null;
@@ -762,6 +991,8 @@
           }
         }
         actors.set(id, actor);
+        if (parent && desk != null && w.isSub) sendPlane(parent, STATIONS[desk].seat, false);
+        else if (parent && w.isRoster) sendPlane(parent, actor, false);
         if (firstSync || (w.isRoster && now() - bootAt < 4000)) {
           // Reload: put everyone where they belong without a parade.
           if (actor.wantsDesk && actor.desk != null) actor.placeAtDesk();
@@ -776,9 +1007,19 @@
       actor.view = w.view;
       actor.palette = w.palette;
       if (w.isRoster) actor.dept = w.dept || null;
-      actor.parentId = w.parentId || null;
+      // A roster agent being called gets a paper plane from its lead; when done it flies one back.
+      const was = actor.parentId;
+      const next = w.parentId || null;
+      if (w.isRoster && was !== next) {
+        if (was) sendPlane(actor, actors.get(was), true);
+        if (next) sendPlane(actors.get(next), actor, false);
+      }
+      actor.parentId = next;
       actor.parentName = w.parentName;
-      if (!w.isSub) queueEvents(actor, w.view);
+      if (!w.isSub) {
+        queueEvents(actor, w.view);
+        noteWork(actor, w.view);
+      }
     }
     firstSync = false;
   }
@@ -821,17 +1062,25 @@
     const blinking = t > actor.blinkAt;
     if (t > actor.blinkAt + 140) actor.blinkAt = t + rand(2200, 5200);
     let eyes = blinking ? 'blink' : 'open';
+    // Context window nearly full: a big yawn every few seconds.
+    if (!blinking && isLead(actor) && v.contextMax && v.contextUsed / v.contextMax >= 0.85 && actor.mode !== 'walk') {
+      if (t > actor.yawnAt + 1400) actor.yawnAt = t + rand(5000, 10_000);
+      else if (t > actor.yawnAt) eyes = 'yawn';
+    }
     if (actor.mode === 'walk') {
       const stepLen = actor.speed > STROLL_SPEED ? 6 : 5;
       return { dir: actor.dir, pose: 'walk', frame: Math.floor(actor.walked / stepLen) % 4, arms: 'side', eyes };
     }
     if (actor.mode === 'desk') {
       let arms = 'rest';
-      if (t < actor.waveUntil) arms = 'wave';
-      else if (v.activity === 'type') arms = Math.floor(t / 160) % 2 ? 'typeA' : 'typeB';
+      if (t < actor.waveUntil || v.status === 'permission' || v.status === 'question') arms = 'wave'; // hand up
+      else if (t < actor.readUntil) {
+        arms = actor.readKind === 'skill' ? 'manual' : 'folder';
+        if (eyes === 'open') eyes = 'down';
+      } else if (v.activity === 'type') arms = Math.floor(t / 160) % 2 ? 'typeA' : 'typeB';
       else if (v.activity === 'read') {
         arms = 'read';
-        if (!blinking) eyes = 'down';
+        if (eyes === 'open') eyes = 'down';
       }
       return { dir: actor.desk != null ? STATIONS[actor.desk].face : 'down', pose: 'sit', frame: 0, arms, eyes };
     }
@@ -839,7 +1088,39 @@
       const l = LOUNGE[actor.lounge];
       return { dir: l.dir, pose: l.pose || 'stand', frame: 0, arms: 'side', eyes };
     }
-    return { dir: actor.dir, pose: 'stand', frame: 0, arms: 'side', eyes };
+    let arms = 'side';
+    const e = actor.errand;
+    if (e && e.phase === 'use') {
+      if (e.kind === 'board') arms = 'wave'; // marker up at the whiteboard
+      else if (e.kind === 'web' || e.kind === 'print') arms = Math.floor(t / 220) % 2 ? 'typeA' : 'typeB';
+    }
+    return { dir: actor.dir, pose: 'stand', frame: 0, arms, eyes };
+  }
+
+  // ------------------------------------------------------------------ models
+
+  const MODELS = [
+    { re: /opus/i, name: 'Opus', color: '#a56ee8', letter: 'O' },
+    { re: /sonnet/i, name: 'Sonnet', color: '#4f86f7', letter: 'S' },
+    { re: /haiku/i, name: 'Haiku', color: '#36b979', letter: 'H' },
+    { re: /fable/i, name: 'Fable', color: '#f2a33c', letter: 'F' },
+  ];
+  /** 3 x 3 pixel letters for the model nameplates. */
+  const GLYPHS = { O: ['###', '#.#', '###'], S: ['.##', '.#.', '##.'], H: ['#.#', '###', '#.#'], F: ['###', '##.', '#..'], '?': ['##.', '.#.', '.#.'] };
+
+  function modelInfo(id) {
+    if (!id) return null;
+    const m = MODELS.find((x) => x.re.test(id));
+    const ver = (id.match(/(\d+)[-.](\d+)/) || []).slice(1).join('.');
+    if (!m) return { name: id, label: id, color: '#9aa3b4', letter: '?' };
+    return { ...m, label: m.name + (ver ? ' ' + ver : '') };
+  }
+
+  function drawGlyph(ch, x, y, color) {
+    wctx.fillStyle = color;
+    (GLYPHS[ch] || GLYPHS['?']).forEach((row, j) => {
+      for (let i = 0; i < 3; i++) if (row[i] === '#') wctx.fillRect(x + i, y + j, 1, 1);
+    });
   }
 
   // ------------------------------------------------------------------ MCP servers
@@ -902,6 +1183,8 @@
     const v = actor.view;
     if (!v) return null;
     if (v.status === 'permission') return { icon: 'alert', bounce: true };
+    // At the cabinet or bookcase the open drawer / sparkles say what's going on; keep the view clear.
+    if (actor.errand && actor.errand.res && actor.errand.phase === 'use') return null;
     if (v.status === 'question') return { icon: 'question', bounce: true };
     if (actor.flash) return { icon: actor.flash.kind, bounce: true };
     switch (v.status) {
@@ -947,6 +1230,104 @@
     return n >= 10 ? 4 : n >= 6 ? 3 : n >= 3 ? 2 : n >= 1 ? 1 : 0;
   }
 
+  // ---- desk props: test lamp, terminal glow, search magnifier, permission bell, printed pages
+
+  const TEST_SHOW_MS = 90_000; // a finished run's lamp stays lit this long
+
+  function testRun(v) {
+    const r = v && v.test;
+    if (!r) return null;
+    const age = Date.now() - r.at;
+    if (r.state === 'running') return age < 15 * 60_000 ? r : null;
+    return age < TEST_SHOW_MS ? r : null;
+  }
+
+  /** A little dome light: amber blinking while tests run, green when they pass, red and smoking when they fail. */
+  function drawTestLamp(x, y, v, t) {
+    const r = testRun(v);
+    if (!r) return;
+    const running = r.state === 'running';
+    const passed = r.state === 'passed';
+    wctx.fillStyle = running ? 'rgba(255,196,64,0.28)' : passed ? 'rgba(93,240,138,0.25)' : 'rgba(255,90,79,0.32)';
+    wctx.fillRect(x - 2, y - 3, 7, 7);
+    wctx.fillStyle = '#2b2f3a';
+    wctx.fillRect(x, y + 2, 3, 1);
+    wctx.fillStyle = running ? (Math.floor(t / 300) % 2 ? '#ffc440' : '#b07a16') : passed ? '#5df08a' : '#ff5a4f';
+    wctx.fillRect(x, y, 3, 2);
+    wctx.fillRect(x + 1, y - 1, 1, 1);
+    wctx.fillStyle = 'rgba(255,255,255,0.75)';
+    wctx.fillRect(x, y, 1, 1);
+    if (r.state === 'failed' && Date.now() - r.at < 6000) {
+      for (let i = 0; i < 3; i++) {
+        const k = (t / 900 + i / 3) % 1;
+        wctx.fillStyle = `rgba(110,110,120,${0.85 * (1 - k)})`;
+        wctx.fillRect(Math.round(x + Math.sin(k * 5 + i) * 2), Math.round(y - 3 - k * 12), 2, 2);
+      }
+    }
+  }
+
+  const onTerminal = (v) => v && v.status === 'tool' && v.icon === 'terminal';
+
+  /** Magnifier sweeping over a page while the agent searches. towards: which way a back-row sitter holds it. */
+  function drawMagnifier(actor, t, back, towards) {
+    const sweep = Math.round(Math.sin(t / 260) * 3);
+    const x = Math.round(back ? actor.x + (towards > 0 ? 4 : -10) : actor.x - 3 + sweep);
+    const y = Math.round(actor.y - (back ? 21 : 16));
+    wctx.fillStyle = 'rgba(200,232,255,0.55)';
+    wctx.fillRect(x + 1, y + 1, 3, 3);
+    wctx.fillStyle = '#3a3e4c';
+    wctx.fillRect(x + 1, y, 3, 1);
+    wctx.fillRect(x + 1, y + 4, 3, 1);
+    wctx.fillRect(x, y + 1, 1, 3);
+    wctx.fillRect(x + 4, y + 1, 1, 3);
+    wctx.fillStyle = '#ffffff';
+    wctx.fillRect(x + 1, y + 1, 1, 1);
+    wctx.fillStyle = '#8a5a2b';
+    wctx.fillRect(x + 4, y + 4, 1, 1);
+    wctx.fillRect(x + 5, y + 5, 1, 2);
+  }
+
+  /** Waiting for approval: the raised hand rings a bell. */
+  function drawHandbell(actor, t) {
+    const swing = Math.round(Math.sin(t / 90));
+    const x = Math.round(actor.x) + 3 + swing;
+    const y = Math.round(actor.y) - 16;
+    wctx.fillStyle = '#6b4a32';
+    wctx.fillRect(x + 1, y, 1, 1);
+    wctx.fillStyle = '#f2c14e';
+    wctx.fillRect(x, y + 1, 3, 1);
+    wctx.fillRect(x - 1, y + 2, 5, 2);
+    wctx.fillStyle = '#c9962a';
+    wctx.fillRect(x - 1, y + 3, 5, 1);
+    wctx.fillStyle = '#4a3500';
+    wctx.fillRect(x + 1 - swing, y + 4, 1, 1);
+    if (Math.floor(t / 180) % 2) {
+      wctx.fillStyle = 'rgba(255,246,214,0.9)';
+      wctx.fillRect(x + 5, y, 1, 2);
+      wctx.fillRect(x + 7, y - 1, 1, 3);
+      wctx.fillRect(x - 3, y, 1, 2);
+    }
+  }
+
+  /** A printed copy of the doc the agent just wrote, lying in front of it. */
+  function drawPrintout(x, y) {
+    wctx.fillStyle = '#d8d4c8';
+    wctx.fillRect(x + 1, y + 1, 6, 4);
+    wctx.fillStyle = '#fbfaf5';
+    wctx.fillRect(x, y, 6, 4);
+    wctx.fillStyle = '#a9b4c9';
+    wctx.fillRect(x + 1, y + 1, 4, 1);
+    wctx.fillRect(x + 1, y + 2, 3, 1);
+  }
+
+  /** Things in an agent's hands while it works at its seat. */
+  function drawSeatProps(actor, t, back, towards) {
+    const v = actor.view;
+    if (!v) return;
+    if (v.status === 'permission') drawHandbell(actor, t);
+    else if (v.status === 'tool' && v.icon === 'search' && t >= actor.readUntil) drawMagnifier(actor, t, back, towards);
+  }
+
   function drawStation(st, t) {
     const owner = deskOwner[st.index] != null ? actors.get(deskOwner[st.index]) : null;
     const seated = owner && owner.mode === 'desk' && owner.desk === st.index ? owner : null;
@@ -977,8 +1358,16 @@
       if (isLead(seated)) sprite(S.crown(), seated.x - 3, seated.y - 28, seated.alpha);
       wctx.restore();
     }
+    if (owner && t < owner.paperUntil) drawPrintout(st.deskX + 12, st.deskTopY - 1);
+    if (seated) drawSeatProps(seated, t, false, 0);
 
+    // Running a command: the screen's green glow spills round the monitor.
+    if (seated && onTerminal(v)) {
+      wctx.fillStyle = Math.floor(t / 400) % 2 ? 'rgba(93,240,138,0.45)' : 'rgba(93,240,138,0.3)';
+      wctx.fillRect(st.deskX + 19, st.deskTopY - 11, 15, 11);
+    }
     sprite(S.monitorBack(), st.deskX + 21, st.deskTopY - 9);
+    drawTestLamp(st.deskX + 25, st.deskTopY - 12, owner && !owner.isSub ? v : null, t);
     // One sticker per skill used, on the back of the monitor.
     if (owner && v && v.skills && !owner.isSub) {
       const spots = [[23, -7], [26, -7], [23, -4], [26, -4]];
@@ -1014,7 +1403,15 @@
         wctx.fillRect(hx + 1 + i * 2, hy + 1, 1, 1);
       });
     }
-    if (owner) {
+    // Nameplate on the desk front: the model in its colour (Opus purple, Sonnet blue, Haiku green), else the owner's shirt.
+    const model = owner && v && !owner.isSub ? modelInfo(v.model) : null;
+    if (model) {
+      wctx.fillStyle = S.shade(model.color, -0.35);
+      wctx.fillRect(st.deskX + 4, st.deskTopY + 8, 12, 6);
+      wctx.fillStyle = model.color;
+      wctx.fillRect(st.deskX + 5, st.deskTopY + 9, 10, 4);
+      drawGlyph(model.letter, st.deskX + 9, st.deskTopY + 9, '#ffffff');
+    } else if (owner) {
       const p = S.paletteFor(owner.palette);
       wctx.fillStyle = S.shade(p.shirt, -0.25);
       wctx.fillRect(st.deskX + 4, st.deskTopY + 9, 12, 4);
@@ -1039,9 +1436,25 @@
 
   /** A back-row sitter's laptop screen faces you: it shows what the agent is up to. */
   function drawLaptopScreen(x, y, s, t) {
-    wctx.fillStyle = '#2c2f3a';
-    wctx.fillRect(x, y, 10, 7);
     const v = s.v;
+    const model = s.owner && !s.owner.isSub && v ? modelInfo(v.model) : null;
+    wctx.fillStyle = model ? S.shade(model.color, -0.45) : '#2c2f3a';
+    wctx.fillRect(x, y, 10, 7);
+    if (v && s.seated && onTerminal(v)) {
+      // A terminal: prompt, a growing command and a blinking cursor.
+      wctx.fillStyle = '#0f1512';
+      wctx.fillRect(x + 1, y + 1, 8, 5);
+      wctx.fillStyle = '#5df08a';
+      wctx.fillRect(x + 2, y + 2, 1, 1);
+      const typed = Math.floor(t / 250) % 6;
+      wctx.fillStyle = '#c9f7d6';
+      wctx.fillRect(x + 4, y + 2, Math.min(4, typed), 1);
+      if (Math.floor(t / 400) % 2) {
+        wctx.fillStyle = '#5df08a';
+        wctx.fillRect(x + 2, y + 4, 2, 1);
+      }
+      return;
+    }
     let bg = '#3a4052';
     if (v && s.seated) {
       if (v.status === 'permission') bg = Math.floor(t / 250) % 2 ? '#ffc440' : '#8a6a1c';
@@ -1059,6 +1472,27 @@
         wctx.fillRect(x + 2, y + 2 + i * 1.5, Math.min(6, w), 1);
       }
     }
+  }
+
+  /** Seen from behind, a reader holds the folder or manual up beside the head, towards the table's middle. */
+  function drawHeldUp(actor, towards) {
+    const x = Math.round(actor.x + (towards > 0 ? 4 : -10));
+    const y = Math.round(actor.y - 22);
+    const skill = actor.readKind === 'skill';
+    wctx.fillStyle = skill ? '#e0a92a' : '#d9a94e';
+    wctx.fillRect(x, y, 6, 8);
+    wctx.fillStyle = skill ? '#ffd166' : '#f2d184';
+    wctx.fillRect(x + 1, y + 1, 4, 6);
+    if (skill) {
+      wctx.fillStyle = '#fff6d6';
+      wctx.fillRect(x + 2, y + 3, 2, 1);
+    } else {
+      wctx.fillStyle = '#b8893a';
+      wctx.fillRect(x + 1, y + 2, 4, 1);
+      wctx.fillRect(x + 1, y + 4, 3, 1);
+    }
+    wctx.fillStyle = S.paletteFor(actor.palette).skin;
+    wctx.fillRect(x + (towards > 0 ? 0 : 4), y + 7, 2, 2); // hand
   }
 
   /** A team table with its four seats: front row (facing you), table, laptops, back row (backs to you). */
@@ -1098,7 +1532,16 @@
     for (const s of front) {
       const lx = s.st.seat.x - 5;
       const ly = pod.top;
+      if (s.seated && onTerminal(s.v)) {
+        wctx.fillStyle = Math.floor(t / 400) % 2 ? 'rgba(93,240,138,0.45)' : 'rgba(93,240,138,0.3)';
+        wctx.fillRect(lx - 2, ly - 2, 14, 7);
+      }
       sprite(S.laptopBack(), lx, ly);
+      const model = s.owner && s.v && !s.owner.isSub ? modelInfo(s.v.model) : null;
+      if (model) {
+        wctx.fillStyle = model.color; // the logo on the lid
+        wctx.fillRect(lx + 3, ly + 1, 4, 2);
+      }
       if (s.owner && s.v && s.v.skills && !s.owner.isSub) {
         s.v.skills.slice(0, 3).forEach((k, i) => {
           wctx.fillStyle = stickerColor(k.name);
@@ -1107,8 +1550,19 @@
       }
       wctx.fillStyle = statusLed(s.v, t);
       wctx.fillRect(lx + 8, ly + 2, 1, 1);
+      drawTestLamp(lx + 3, ly - 3, s.owner && !s.owner.isSub ? s.v : null, t);
     }
-    for (const s of back) drawLaptopScreen(s.st.seat.x - 5, pod.top + 7, s, t);
+    for (const s of back) {
+      drawLaptopScreen(s.st.seat.x - 5, pod.top + 7, s, t);
+      // In the gap between the two screens, side by side.
+      drawTestLamp(s.st.side ? s.st.seat.x - 8 : s.st.seat.x + 5, pod.top + 9, s.owner && !s.owner.isSub ? s.v : null, t);
+    }
+    // Printouts lie beside the laptop, on the outer side.
+    for (const s of seats) {
+      if (!s.owner || t >= s.owner.paperUntil) continue;
+      drawPrintout(s.st.side ? s.st.seat.x + 6 : s.st.seat.x - 12, s.st.face === 'down' ? pod.top + 1 : pod.top + 9);
+    }
+    for (const s of front) if (s.seated) drawSeatProps(s.seated, t, false, 0);
 
     // MCP lights: one per server, on the divider in front of the seat.
     for (const s of seats) {
@@ -1136,6 +1590,8 @@
       if (s.seated) {
         sprite(S.character(s.seated.palette, poseFor(s.seated, t)), s.seated.x - 8, s.seated.y - 24, s.seated.alpha);
         if (isLead(s.seated)) sprite(S.crown(), s.seated.x - 3, s.seated.y - 28, s.seated.alpha);
+        if (t < s.seated.readUntil) drawHeldUp(s.seated, s.st.side ? -1 : 1);
+        drawSeatProps(s.seated, t, true, s.st.side ? -1 : 1);
       }
       // Empty chairs are tucked under the table; an occupied one is pulled out behind its sitter.
       sprite(S.chairBack(), s.st.seat.x - 6, s.seated ? s.st.seat.y - 8 : pod.top + 19);
@@ -1396,7 +1852,42 @@
     if (pose.dir === 'up') return;
     const hx = pose.dir === 'left' ? actor.x - 7 : actor.x + 4;
     const hy = actor.y - 10;
-    if (c.kind === 'mug') {
+    if (c.kind === 'folder') {
+      wctx.fillStyle = '#d9a94e';
+      wctx.fillRect(Math.round(hx) - 1, Math.round(hy) - 1, 5, 4);
+      wctx.fillStyle = '#f2d184';
+      wctx.fillRect(Math.round(hx), Math.round(hy), 4, 3);
+      wctx.fillStyle = '#d9a94e';
+      wctx.fillRect(Math.round(hx) - 1, Math.round(hy) - 2, 2, 1); // tab
+    } else if (c.kind === 'manual') {
+      wctx.fillStyle = '#e0a92a';
+      wctx.fillRect(Math.round(hx), Math.round(hy) - 1, 4, 5);
+      wctx.fillStyle = '#fff6d6';
+      wctx.fillRect(Math.round(hx) + 1, Math.round(hy) + 1, 2, 1);
+      if (Math.floor(t / 200) % 3 === 0) {
+        wctx.fillStyle = '#fff6d6';
+        wctx.fillRect(Math.round(hx) + 5, Math.round(hy) - 3, 1, 1); // sparkle
+      }
+    } else if (c.kind === 'pages') {
+      wctx.fillStyle = '#d8d4c8';
+      wctx.fillRect(Math.round(hx), Math.round(hy) - 1, 5, 5);
+      wctx.fillStyle = '#fbfaf5';
+      wctx.fillRect(Math.round(hx) - 1, Math.round(hy) - 2, 5, 5);
+      wctx.fillStyle = '#a9b4c9';
+      wctx.fillRect(Math.round(hx), Math.round(hy) - 1, 3, 1);
+      wctx.fillRect(Math.round(hx), Math.round(hy) + 1, 2, 1);
+    } else if (c.kind === 'box' || c.kind === 'parcel') {
+      // Carried in front with both hands (beside, when walking sideways).
+      const bx = Math.round(pose.dir === 'down' ? actor.x - 4 : hx - 1);
+      const by = Math.round(actor.y - 13);
+      wctx.fillStyle = c.kind === 'box' ? '#8f6a3e' : '#c98f4a';
+      wctx.fillRect(bx, by, 8, 6);
+      wctx.fillStyle = c.kind === 'box' ? '#b08850' : '#e0ad6a';
+      wctx.fillRect(bx, by, 8, 2);
+      wctx.fillStyle = c.kind === 'box' ? '#f5f1e6' : '#a8742f';
+      if (c.kind === 'box') wctx.fillRect(bx + 2, by + 3, 4, 2); // label
+      else wctx.fillRect(bx + 3, by, 2, 6); // tape
+    } else if (c.kind === 'mug') {
       wctx.fillStyle = '#f5f1e6';
       wctx.fillRect(Math.round(hx), Math.round(hy), 3, 3);
       wctx.fillStyle = '#6b4a32';
@@ -1407,6 +1898,527 @@
       wctx.fillStyle = '#f2c14e';
       wctx.fillRect(Math.round(hx), Math.round(hy), 2, 1);
     }
+  }
+
+  /** The cabinet's top drawer slides out while someone looks up rules; folder tabs show inside. */
+  function drawCabinet(t) {
+    const r = RESOURCES.rule;
+    sprite(S.fileCabinet(), r.x, r.y);
+    const u = r.user && actors.get(r.user);
+    if (!u || !u.errand || u.errand.res !== 'rule' || u.errand.phase !== 'use') return;
+    const x = r.x + 1;
+    const y = r.y + 3;
+    const out = Math.min(5, Math.floor((t - u.errand.start) / 60));
+    wctx.fillStyle = '#3d4250';
+    wctx.fillRect(x, y, 12, 7 + out);
+    if (u.errand.kind === 'archive') {
+      // The box of old context goes in.
+      wctx.fillStyle = '#8f6a3e';
+      wctx.fillRect(x + 2, y + 1, 8, 3 + out);
+      wctx.fillStyle = '#f5f1e6';
+      wctx.fillRect(x + 4, y + 2, 4, 1);
+    } else {
+      const tabs = ['#f2d184', '#e5584f', '#5b6cd9', '#f2d184', '#36b979'];
+      for (let i = 0; i < 5; i++) {
+        wctx.fillStyle = tabs[(i + Math.floor(t / 300)) % tabs.length];
+        wctx.fillRect(x + 1 + i * 2, y + 1 + (i % 2), 2, 3 + out);
+      }
+    }
+    wctx.fillStyle = '#9aa3b6';
+    wctx.fillRect(x - 1, y + out + 4, 14, 6); // pulled-out drawer front
+    wctx.fillStyle = '#d8dde6';
+    wctx.fillRect(x + 4, y + out + 7, 4, 1);
+  }
+
+  /** A manual is missing from the shelf and sparkles float up while someone picks a skill. */
+  function drawSkillShelf(t) {
+    const r = RESOURCES.skill;
+    sprite(S.skillShelf(), r.x, r.y);
+    const u = r.user && actors.get(r.user);
+    const busy = u && u.errand && u.errand.res === 'skill' && u.errand.phase === 'use';
+    if (busy) {
+      wctx.fillStyle = '#4d3a2b';
+      wctx.fillRect(r.x + 6, r.y + 13, 3, 7); // gap where the manual was
+      for (let i = 0; i < 3; i++) {
+        const k = (t / 700 + i / 3) % 1;
+        wctx.fillStyle = `rgba(255,214,102,${1 - k})`;
+        wctx.fillRect(Math.round(r.x + 4 + i * 4 + Math.sin(k * 6 + i) * 1.5), Math.round(r.y + 10 - k * 14), 1, 1);
+      }
+    }
+    // The star on top twinkles now and then.
+    if (Math.floor(t / 1800) % 4 === 0 || busy) {
+      wctx.fillStyle = '#fff6d6';
+      wctx.fillRect(r.x + 8, r.y + 2, 1, 1);
+    }
+  }
+
+  /** The actor using a piece of equipment right now, if any. */
+  function usingNow(key) {
+    const r = RESOURCES[key];
+    const u = r.user && actors.get(r.user);
+    return u && !u.leaving && u.errand && u.errand.res === key && u.errand.phase === 'use' ? u : null;
+  }
+
+  /** Pages feed out while someone prints; the light blinks amber. */
+  function drawPrinter(t) {
+    const r = RESOURCES.printer;
+    sprite(S.printer(), r.x, r.y);
+    const u = usingNow('printer');
+    wctx.fillStyle = u && Math.floor(t / 200) % 2 ? '#ffc440' : '#5df08a';
+    wctx.fillRect(r.x + 12, r.y + 3, 1, 1);
+    if (!u) return;
+    const k = ((t - u.errand.start) % 650) / 650;
+    wctx.fillStyle = '#fbfaf5';
+    wctx.fillRect(r.x + 3, r.y + 6, 10, Math.max(1, Math.round(k * 5)));
+    if (k > 0.5) {
+      wctx.fillStyle = '#a9b4c9';
+      wctx.fillRect(r.x + 5, r.y + 8, 5, 1);
+    }
+  }
+
+  const LAND = ['....##......#...', '..####....###...', '.#####...#####..', '..###....####...', '...##.....##..#.', '....#.....#..##.', '...##.........#.', '...#..........#.', '................'];
+
+  /** The web globe turns slowly; fast, with signal waves, while someone browses. */
+  function drawGlobe(t) {
+    const r = RESOURCES.web;
+    sprite(S.globeStand(), r.x, r.y);
+    const u = usingNow('web');
+    const spin = u ? t / 90 : t / 4000;
+    const cx = r.x + 7;
+    const cy = r.y + 4;
+    for (let dy = -4; dy <= 4; dy++) {
+      const hw = Math.floor(Math.sqrt(20.25 - dy * dy));
+      for (let dx = -hw; dx <= hw; dx++) {
+        const lon = Math.asin(Math.max(-1, Math.min(1, dx / 4.6)));
+        const col = (((Math.floor((lon / Math.PI) * 8 + spin)) % 16) + 16) % 16;
+        const land = LAND[dy + 4][col] === '#';
+        const edge = dx >= hw - 1 || dy >= 3;
+        wctx.fillStyle = land ? (edge ? '#2a8a5c' : '#36b979') : edge ? '#2d6fc0' : '#3b8eea';
+        wctx.fillRect(cx + dx, cy + dy, 1, 1);
+      }
+    }
+    wctx.fillStyle = '#a9d6ff';
+    wctx.fillRect(cx - 2, cy - 2, 1, 1);
+    wctx.fillStyle = '#b0782b'; // brass meridian
+    for (const [x, y] of [[5, -2], [5, -1], [5, 0], [5, 1], [5, 2], [4, -3], [4, 3], [3, -4], [3, 4], [2, -5], [1, -5], [0, -5]]) wctx.fillRect(cx + x, cy + y, 1, 1);
+    if (u) {
+      for (let i = 0; i < 2; i++) {
+        const k = (t / 700 + i / 2) % 1;
+        const w = 3 + Math.round(k * 6);
+        wctx.fillStyle = `rgba(160,220,255,${0.9 * (1 - k)})`;
+        wctx.fillRect(Math.round(cx - w / 2), Math.round(cy - 7 - k * 6), w, 1);
+      }
+    }
+  }
+
+  /** "Ship it" outbox: committed parcels pile up in it until a push sends them off. */
+  function drawOutbox() {
+    const r = RESOURCES.outbox;
+    wctx.fillStyle = '#4a2f17';
+    wctx.fillRect(r.x + 1, r.y, 14, 3);
+    const n = Math.min(4, outbox.parcels.length);
+    for (let i = 0; i < n; i++) {
+      const px = r.x + 1 + (i % 2) * 7;
+      const py = r.y - 1 - Math.floor(i / 2) * 4;
+      wctx.fillStyle = '#c98f4a';
+      wctx.fillRect(px, py, 7, 5);
+      wctx.fillStyle = '#e0ad6a';
+      wctx.fillRect(px, py, 7, 1);
+      wctx.fillStyle = '#a8742f';
+      wctx.fillRect(px + 3, py, 1, 5);
+    }
+    sprite(S.outbox(), r.x, r.y + 2);
+  }
+
+  const BOARD_INK = ['#4f86f7', '#e5584f', '#36b979', '#a56ee8'];
+  const hashOf = (s) => {
+    let h = 7;
+    for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+    return h >>> 0;
+  };
+
+  /** What gets drawn on the whiteboard during a long think: a heading, bullets and a little box diagram. */
+  function boardStrokes(seed) {
+    let s = seed || 1;
+    const rnd = () => (s = (s * 1103515245 + 12345) >>> 0) / 4294967296;
+    const ink = (i) => BOARD_INK[(i + seed) % BOARD_INK.length];
+    const out = [{ x: 3, y: 2, w: 9 + Math.floor(rnd() * 9), h: 1, c: ink(0) }];
+    for (let i = 0; i < 3; i++) {
+      out.push({ x: 3, y: 6 + i * 3, w: 1, h: 1, c: '#2b2f3a' });
+      out.push({ x: 5, y: 6 + i * 3, w: 5 + Math.floor(rnd() * 11), h: 1, c: ink(i + 1) });
+    }
+    const box = (x, c) => [{ x, y: 3, w: 6, h: 1, c }, { x, y: 8, w: 6, h: 1, c }, { x, y: 3, w: 1, h: 6, c }, { x: x + 5, y: 3, w: 1, h: 6, c }];
+    out.push(...box(24, ink(2)));
+    out.push({ x: 31, y: 5, w: 3, h: 1, c: '#2b2f3a' }, { x: 33, y: 4, w: 1, h: 3, c: '#2b2f3a' });
+    out.push(...box(35, ink(3)));
+    out.push({ x: 24, y: 12, w: 8 + Math.floor(rnd() * 9), h: 1, c: ink(1) }, { x: 24, y: 15, w: 6 + Math.floor(rnd() * 8), h: 1, c: ink(0) });
+    return out;
+  }
+
+  /** While an agent thinks at the board, a fresh sheet fills up stroke by stroke; the notes stay a while after. */
+  function drawBoardNotes(t) {
+    const b = RESOURCES.board;
+    const u = usingNow('board');
+    if (u) b.notes = { seed: hashOf(u.id), n: Math.floor((t - u.errand.start) / 450), at: t, live: true };
+    else if (b.notes) b.notes.live = false;
+    const notes = b.notes;
+    if (!notes || t - notes.at > 45_000) return;
+    const x0 = 66;
+    const y0 = 6;
+    wctx.fillStyle = '#fbfcfd';
+    wctx.fillRect(x0, y0, 42, 18);
+    const strokes = boardStrokes(notes.seed);
+    for (const s of strokes.slice(0, notes.n)) {
+      wctx.fillStyle = s.c;
+      wctx.fillRect(x0 + s.x, y0 + s.y, s.w, s.h);
+    }
+    if (notes.live && notes.n > strokes.length && Math.floor(t / 350) % 2) {
+      wctx.fillStyle = '#ffd166'; // idea!
+      wctx.fillRect(x0 + 36, y0 + 11, 3, 3);
+      wctx.fillRect(x0 + 37, y0 + 10, 1, 1);
+      wctx.fillStyle = '#9aa3b4';
+      wctx.fillRect(x0 + 37, y0 + 14, 1, 1);
+    }
+  }
+
+  const ROCKET_MS = 2400;
+
+  /** A push launches a rocket from the outbox, out through the right-hand window. */
+  function launchRockets(t) {
+    if (!pushes.length || rockets.length) return;
+    const carrying = [...actors.values()].some((a) => !a.leaving && a.errand && a.errand.kind === 'ship' && a.errand.phase === 'go');
+    if (carrying && t - pushes[0].at < 20_000) return; // wait for the parcel to land in the box
+    const p = pushes.shift();
+    rockets.push({ start: t, trail: [] });
+    outbox.lastPush = { who: p.who, at: Date.now(), n: outbox.parcels.length };
+    outbox.shipped += outbox.parcels.length;
+    outbox.parcels = [];
+  }
+
+  function drawRockets(t) {
+    const o = RESOURCES.outbox;
+    const p0 = { x: o.x + 8, y: o.y - 2 };
+    const c = { x: o.x + 10, y: 20 };
+    const p1 = { x: 322, y: 15 };
+    const at = (u) => ({
+      x: (1 - u) * (1 - u) * p0.x + 2 * (1 - u) * u * c.x + u * u * p1.x,
+      y: (1 - u) * (1 - u) * p0.y + 2 * (1 - u) * u * c.y + u * u * p1.y,
+    });
+    for (let i = rockets.length - 1; i >= 0; i--) {
+      const rk = rockets[i];
+      const k = (t - rk.start) / ROCKET_MS;
+      if (k >= 1.3) {
+        rockets.splice(i, 1);
+        continue;
+      }
+      const e = Math.min(1, k) ** 1.7;
+      if (k < 1) rk.trail.push({ ...at(e), t });
+      rk.trail = rk.trail.filter((s) => t - s.t < 900);
+      for (const s of rk.trail) {
+        const age = (t - s.t) / 900;
+        const sz = 1 + Math.round(age * 2);
+        wctx.fillStyle = `rgba(225,225,235,${0.75 * (1 - age)})`;
+        wctx.fillRect(Math.round(s.x - sz / 2), Math.round(s.y - sz / 2), sz, sz);
+      }
+      if (k >= 1) {
+        const b = (k - 1) / 0.3; // a little star burst where it left
+        wctx.fillStyle = `rgba(255,214,102,${1 - b})`;
+        const d = Math.round(2 + b * 5);
+        for (const [dx, dy] of [[0, -d], [0, d], [-d, 0], [d, 0]]) wctx.fillRect(p1.x + dx, p1.y + dy, 1, 1);
+        wctx.fillRect(p1.x, p1.y, 1, 1);
+        continue;
+      }
+      const a = at(e);
+      const b = at(Math.min(1, e + 0.02));
+      const ang = Math.atan2(b.y - a.y, b.x - a.x) + Math.PI / 2;
+      const scale = e > 0.75 ? Math.max(0.35, 1 - (e - 0.75) * 2.6) : 1; // smaller as it heads out
+      wctx.save();
+      wctx.translate(Math.round(a.x), Math.round(a.y));
+      wctx.rotate(ang);
+      wctx.scale(scale, scale);
+      const R = (x, y, w, h, col) => {
+        wctx.fillStyle = col;
+        wctx.fillRect(x, y, w, h);
+      };
+      R(-1, -6, 2, 1, '#e5584f');
+      R(-2, -5, 4, 2, '#e5584f');
+      R(-2, -3, 4, 6, '#f5f1e6');
+      R(-1, -2, 2, 2, '#4f86f7');
+      R(-3, 1, 1, 3, '#e5584f');
+      R(2, 1, 1, 3, '#e5584f');
+      R(-1, 3, 2, 2 + (Math.floor(t / 60) % 2), '#ffc440');
+      R(0, 3, 1, 1, '#ffffff');
+      wctx.restore();
+    }
+  }
+
+  /** Paper planes: a lead calling an agent, or an agent reporting back (yellow paper). */
+  function drawPlanes(t) {
+    for (let i = planes.length - 1; i >= 0; i--) {
+      const p = planes[i];
+      const tx = p.to.x;
+      const ty = p.to.y - (p.to instanceof Actor ? 18 : 10);
+      const dist = Math.hypot(tx - p.from.x, ty - p.from.y);
+      const k = (t - p.start) / (900 + dist * 5);
+      if (k >= 1 || dist < 6) {
+        planes.splice(i, 1);
+        continue;
+      }
+      const lift = Math.min(30, 8 + dist * 0.2);
+      const pos = (kk) => ({ x: p.from.x + (tx - p.from.x) * kk, y: p.from.y + (ty - p.from.y) * kk - Math.sin(kk * Math.PI) * lift });
+      for (let j = 1; j <= 4; j++) {
+        const kk = k - j * 0.035;
+        if (kk <= 0) break;
+        const q = pos(kk);
+        wctx.fillStyle = `rgba(255,255,255,${0.5 - j * 0.1})`;
+        wctx.fillRect(Math.round(q.x), Math.round(q.y), 1, 1);
+      }
+      const q = pos(k);
+      const x = Math.round(q.x);
+      const y = Math.round(q.y);
+      const d = tx >= p.from.x ? 1 : -1;
+      const F = (dx, dy, w, col) => {
+        wctx.fillStyle = col;
+        wctx.fillRect(d > 0 ? x + dx : x - dx - w + 1, y + dy, w, 1);
+      };
+      F(-3, -1, 2, p.report ? '#fff3c4' : '#ffffff');
+      F(-3, 0, 6, p.report ? '#fff3c4' : '#ffffff');
+      F(-2, 1, 2, p.report ? '#d9c98a' : '#b9c2d3');
+      F(-3, 2, 5, 'rgba(0,0,0,0.18)');
+    }
+  }
+
+  // ---- real time of day: window skies, the wall clock, lights at night
+
+  const SKY_KEYS = [
+    [0, '#0b1430', '#18224a'],
+    [4.5, '#0b1430', '#18224a'],
+    [6, '#f08a6a', '#ffd39a'],
+    [7.5, '#7cc3f0', '#9ad3f5'],
+    [17, '#7cc3f0', '#9ad3f5'],
+    [18.5, '#f2a35b', '#f7c97a'],
+    [19.7, '#5b4a8f', '#d9748a'],
+    [21, '#0b1430', '#18224a'],
+    [24, '#0b1430', '#18224a'],
+  ];
+  const PANES = [{ x: 20, y: 7 }, { x: 306, y: 7 }];
+
+  function hourNow() {
+    if (hourOverride != null) return hourOverride;
+    const d = new Date();
+    return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
+  }
+
+  /** 0 by day, 1 at night, in between at dawn and dusk. */
+  function nightLevel(h) {
+    if (h < 5 || h >= 21) return 1;
+    if (h < 7) return 1 - (h - 5) / 2;
+    if (h < 17.5) return 0;
+    return (h - 17.5) / 3.5;
+  }
+
+  function skyColors(h) {
+    let i = 0;
+    while (i < SKY_KEYS.length - 2 && h >= SKY_KEYS[i + 1][0]) i++;
+    const [h0, a0, b0] = SKY_KEYS[i];
+    const [h1, a1, b1] = SKY_KEYS[i + 1];
+    const k = h1 > h0 ? Math.min(1, Math.max(0, (h - h0) / (h1 - h0))) : 0;
+    return [S.mix(a0, a1, k), S.mix(b0, b1, k)];
+  }
+
+  const skies = PANES.map(() => {
+    const c = document.createElement('canvas');
+    c.width = 32;
+    c.height = 18;
+    return c;
+  });
+  let skyKey = '';
+
+  /** Repaint the two window panes when the sky changes (every few minutes). */
+  function paintSkies(h) {
+    const key = String(Math.round(h * 20));
+    if (key === skyKey) return;
+    skyKey = key;
+    const [top, low] = skyColors(h);
+    const night = nightLevel(h);
+    skies.forEach((c, idx) => {
+      const g = c.getContext('2d');
+      const R = (x, y, w, ht, col) => {
+        g.fillStyle = col;
+        g.fillRect(x, y, w, ht);
+      };
+      R(0, 0, 32, 18, top);
+      R(0, 6, 32, 4, S.mix(top, low, 0.5));
+      R(0, 10, 32, 8, low);
+      if (night > 0.55) {
+        const stars = idx ? [[3, 2], [11, 5], [21, 1], [27, 6], [6, 12], [24, 13], [29, 11]] : [[2, 5], [9, 1], [13, 12], [19, 4], [28, 2], [4, 14], [22, 15]];
+        for (const [x, y] of stars) R(x, y, 1, 1, S.mix(top, '#fff6d6', night));
+        if (idx === 0) {
+          R(23, 2, 4, 5, '#f5f1e6'); // crescent moon
+          R(24, 1, 2, 1, '#f5f1e6');
+          R(24, 7, 2, 1, '#f5f1e6');
+          R(25, 2, 3, 4, top);
+        }
+      } else if (night < 0.05) {
+        R(4, 3, 8, 3, '#ffffff'); // clouds
+        R(7, 2, 4, 1, '#ffffff');
+        R(20, 7, 7, 2, '#eaf6ff');
+      } else {
+        // Dawn: the sun rises in the left window; dusk: it sets in the right one.
+        const dawn = h < 12;
+        if ((dawn && idx === 0) || (!dawn && idx === 1)) {
+          const sy = Math.round(dawn ? 14 - (1 - night) * 8 : 6 + night * 8);
+          R(12, sy, 6, 4, '#ffd36b');
+          R(13, sy - 1, 4, 6, '#ffd36b');
+          R(12, sy + 1, 6, 2, '#ffe9a8');
+        }
+        R(3, 4, 7, 2, S.mix(low, '#ffffff', 0.5));
+      }
+      R(15, 0, 2, 18, '#e9edf2'); // window bars
+      R(0, 8, 32, 1, '#e9edf2');
+    });
+  }
+
+  /** Clock hands at the real local time, around the face's centre pixel (202, 13). */
+  function drawClock(h) {
+    const hand = (a, len, col) => {
+      wctx.fillStyle = col;
+      for (let i = 0; i <= len; i += 0.5) wctx.fillRect(Math.floor(202.5 + Math.sin(a) * i), Math.floor(13.5 - Math.cos(a) * i), 1, 1);
+    };
+    hand((h % 1) * Math.PI * 2, 4.2, '#4a5063');
+    hand(((h % 12) / 12) * Math.PI * 2, 2.8, '#2b2f3a');
+    wctx.fillStyle = '#e5584f';
+    wctx.fillRect(202, 13, 1, 1);
+  }
+
+  /** Light sources after dark: lamps at occupied seats, the lounge's screens, machines and kitchen. */
+  function nightLights() {
+    const warm = [255, 196, 120];
+    const out = [];
+    for (const a of actors.values()) {
+      if (!a.leaving && a.mode === 'desk') out.push({ x: a.x, y: a.y - 10, r: 26, c: warm });
+    }
+    out.push({ x: TV_POS.x + 24, y: TV_POS.y + 16, r: 36, c: [120, 170, 255] });
+    for (const cab of ARCADES) out.push({ x: cab.x + 7, y: cab.y + 12, r: 18, c: [255, 120, 200] });
+    out.push({ x: VENDING.x + 14, y: VENDING.y + 20, r: 24, c: [160, 230, 255] });
+    out.push({ x: COFFEE_BAR.x + 24, y: COFFEE_BAR.y + 18, r: 24, c: warm });
+    out.push({ x: TABLE.x + 24, y: TABLE.y + 6, r: 40, c: warm });
+    out.push({ x: KITCHEN.x + 32, y: KITCHEN.y + 12, r: 30, c: warm });
+    for (const key of ['printer', 'web']) {
+      const r = RESOURCES[key];
+      if (usingNow(key)) out.push({ x: r.x + r.w / 2, y: r.y + 6, r: 20, c: key === 'web' ? [120, 200, 255] : warm });
+    }
+    return out;
+  }
+
+  const nightCanvas = document.createElement('canvas');
+  nightCanvas.width = WORLD_W;
+  nightCanvas.height = WORLD_H;
+  const nctx = nightCanvas.getContext('2d');
+
+  function drawNight(level) {
+    if (level <= 0.02) return;
+    const lights = nightLights();
+    nctx.globalCompositeOperation = 'source-over';
+    nctx.clearRect(0, 0, WORLD_W, WORLD_H);
+    nctx.fillStyle = `rgba(10,14,44,${0.5 * level})`;
+    nctx.fillRect(0, 0, WORLD_W, WORLD_H);
+    nctx.globalCompositeOperation = 'destination-out';
+    for (const L of lights) {
+      const g = nctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.r);
+      g.addColorStop(0, 'rgba(0,0,0,0.95)');
+      g.addColorStop(0.55, 'rgba(0,0,0,0.55)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      nctx.fillStyle = g;
+      nctx.fillRect(L.x - L.r, L.y - L.r, L.r * 2, L.r * 2);
+    }
+    wctx.drawImage(nightCanvas, 0, 0);
+    wctx.save();
+    wctx.globalCompositeOperation = 'lighter';
+    for (const L of lights) {
+      const [r, gg, b] = L.c;
+      const g = wctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.r * 0.8);
+      g.addColorStop(0, `rgba(${r},${gg},${b},${0.16 * level})`);
+      g.addColorStop(1, `rgba(${r},${gg},${b},0)`);
+      wctx.fillStyle = g;
+      wctx.fillRect(L.x - L.r, L.y - L.r, L.r * 2, L.r * 2);
+    }
+    wctx.restore();
+  }
+
+  function overResource(wp) {
+    for (const [kind, r] of Object.entries(RESOURCES)) {
+      if (wp.x >= r.x - 1 && wp.x <= r.x + r.w + 1 && wp.y >= r.y && wp.y <= r.y + r.h) return kind;
+    }
+    return null;
+  }
+
+  /** Rules or skills in use across the office, with who has them. */
+  function officeLibrary(kind) {
+    const byName = new Map();
+    for (const a of actors.values()) {
+      if (a.leaving || !a.view || a.isSub) continue;
+      for (const item of (kind === 'rule' ? a.view.rules : a.view.skills) || []) {
+        const e = byName.get(item.name) || { name: item.name, who: [], kind: item.kind };
+        e.who.push(a.view.name);
+        byName.set(item.name, e);
+      }
+    }
+    return [...byName.values()].sort((a, b) => b.who.length - a.who.length || a.name.localeCompare(b.name));
+  }
+
+  const ago = (at) => {
+    const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+    return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : Math.round(s / 3600) + ' h ago';
+  };
+
+  /** Tips for the printer, web globe, outbox and whiteboard. */
+  function showEquipmentTip(kind, e) {
+    const r = RESOURCES[kind];
+    const u = r.user && actors.get(r.user);
+    const who = u && u.errand && u.errand.res === kind ? escapeHtml(u.view ? u.view.name : '') : '';
+    let html = '';
+    if (kind === 'printer') {
+      const rows = printLog.slice(0, 6).map((p) => `<div class="rack-row"><b>${escapeHtml(p.name)}</b> <span>${escapeHtml(p.who)} · ${ago(p.at)}</span></div>`).join('');
+      html = `<div class="tip-title">Printer</div>${who ? `<div class="tip-status tool">${who} is printing ${escapeHtml(u.errand.items[0] || '')}</div>` : ''}
+        ${rows ? `<div class="tip-sec"><div class="tip-h">Printed</div>${rows}</div>` : '<div class="tip-status idle">Nothing printed yet</div>'}
+        <div class="tip-hint">Agents print the docs they write (.md, .txt…) and keep the copy on their desk</div>`;
+    } else if (kind === 'web') {
+      html = `<div class="tip-title">Web globe</div>${who ? `<div class="tip-status tool">${who} is browsing ${escapeHtml(u.errand.items[0] || 'the web')}</div>` : '<div class="tip-status idle">Nobody online right now</div>'}
+        <div class="tip-hint">Agents come here while they search or browse the web</div>`;
+    } else if (kind === 'outbox') {
+      const rows = outbox.parcels.slice(-6).reverse().map((p) => `<div class="rack-row"><b>${escapeHtml(trunc(p.msg || 'commit', 40))}</b> <span>${escapeHtml(p.who)}</span></div>`).join('');
+      const last = outbox.lastPush ? `<div class="tip-sub">Last push: ${escapeHtml(outbox.lastPush.who)} · ${ago(outbox.lastPush.at)}</div>` : '';
+      html = `<div class="tip-title">Ship it</div>
+        ${rows ? `<div class="tip-sec"><div class="tip-h">${outbox.parcels.length} commit${outbox.parcels.length === 1 ? '' : 's'} waiting to be pushed</div>${rows}</div>` : '<div class="tip-status idle">Outbox empty</div>'}${last}
+        <div class="tip-hint">Each commit is a parcel in this box; a push launches them out of the window</div>`;
+    } else {
+      html = `<div class="tip-title">Whiteboard</div>${who ? `<div class="tip-status thinking">${who} is thinking it through</div>` : ''}
+        <div class="tip-hint">After ${Math.round(TUNE.longThinkMs / 1000)} s of thinking an agent works it out here, or paces if the board is taken</div>`;
+    }
+    tip.innerHTML = html;
+    placeTip(e);
+  }
+
+  function showResourceTip(kind, e) {
+    if (kind !== 'rule' && kind !== 'skill') return showEquipmentTip(kind, e);
+    const r = RESOURCES[kind];
+    const u = r.user && actors.get(r.user);
+    const items = officeLibrary(kind);
+    const title = kind === 'rule' ? 'Rules cabinet' : 'Skills library';
+    const busy = u && u.errand && u.errand.res === kind;
+    const doing = busy && u.errand.kind === 'archive' ? 'is archiving old context' : `is ${kind === 'rule' ? 'looking up' : 'picking up'} ${busy ? u.errand.items.map((n) => escapeHtml(n.split(':').pop())).join(', ') : ''}`;
+    const now = busy ? `<div class="tip-status tool">${escapeHtml(u.view ? u.view.name : '')} ${doing}</div>` : '';
+    const list = listSection(
+      kind === 'rule' ? 'Rules &amp; instructions loaded in this office' : 'Skills used in this office',
+      items,
+      (i) =>
+        `<span class="tag ${kind === 'rule' ? 'rule' : 'skill'}" title="${escapeHtml(i.who.join(', '))}">${kind === 'skill' ? `<i style="background:${stickerColor(i.name)}"></i>` : ''}${escapeHtml(i.name.split(':').pop())}${i.who.length > 1 ? ' ×' + i.who.length : ''}</span>`,
+      10,
+    );
+    const empty = items.length ? '' : `<div class="tip-status idle">Nothing ${kind === 'rule' ? 'loaded' : 'used'} yet</div>`;
+    tip.innerHTML = `<div class="tip-title">${title}</div>${now}${list}${empty}<div class="tip-hint">Agents fetch ${kind === 'rule' ? 'a folder here when they load a rule' : 'a manual here when they use a skill'}, then read it at their seat</div>`;
+    placeTip(e);
   }
 
   /** Department zones: a tinted, dashed-edged patch of floor under each desk column and a plaque on the wall. */
@@ -1500,6 +2512,11 @@
 
   function drawWorld(t) {
     wctx.drawImage(background, 0, 0);
+    const hour = hourNow();
+    paintSkies(hour);
+    skies.forEach((c, i) => wctx.drawImage(c, PANES[i].x, PANES[i].y));
+    drawClock(hour);
+    drawBoardNotes(t);
     drawDepartments();
     drawTvScreen(t);
 
@@ -1514,6 +2531,11 @@
     items.push({ y: WORLD_H, draw: () => { sprite(S.kitchenCounter(), KITCHEN.x, KITCHEN.y); drawCoffeeSteam('kitchen', KITCHEN.x + 2, KITCHEN.y, t); } });
     items.push({ y: WORLD_H, draw: () => sprite(S.waterCooler(), COOLER.x, COOLER.y) });
     items.push({ y: RACK.y + RACK.h, draw: () => drawRack(t) });
+    items.push({ y: 4 * T - 1, draw: () => drawCabinet(t) });
+    items.push({ y: 4 * T - 1, draw: () => drawSkillShelf(t) });
+    items.push({ y: RESOURCES.printer.y + RESOURCES.printer.h, draw: () => drawPrinter(t) });
+    items.push({ y: RESOURCES.web.y + RESOURCES.web.h, draw: () => drawGlobe(t) });
+    items.push({ y: RESOURCES.outbox.y + RESOURCES.outbox.h, draw: () => drawOutbox() });
     items.push({ y: 4 * T, draw: () => { sprite(S.coffeeBar(), COFFEE_BAR.x, COFFEE_BAR.y); drawCoffeeSteam('bar', COFFEE_BAR.x + 2, COFFEE_BAR.y, t); } });
     items.push({ y: 4 * T, draw: () => sprite(S.tvStand(), TV_STAND.x, TV_STAND.y) });
     items.push({ y: 4 * T, draw: () => sprite(S.vendingMachine(), VENDING.x, VENDING.y) });
@@ -1548,12 +2570,45 @@
     }
     items.sort((a, b) => a.y - b.y);
     for (const it of items) it.draw();
+    drawNight(nightLevel(hour));
+    drawRockets(t);
   }
 
-  /** Bubbles go on a second pass, above the wall sign and department plaque names. */
+  /** Bubbles and paper planes go on a second pass, above the wall sign and department plaque names. */
   function drawBubbles(t) {
     wctx.clearRect(0, 0, WORLD_W, WORLD_H);
     for (const actor of actors.values()) if (!actor.leaving) drawBubble(actor, t);
+    drawPlanes(t);
+  }
+
+  /** Hovering a lead or one of its team: dashed lines tie the team together. */
+  let hoverActor = null;
+  function drawTeamLines(t) {
+    const h = hoverActor;
+    if (!h || h.leaving) return;
+    const lead = isLead(h) ? h : h.parentId ? actors.get(h.parentId) : null;
+    if (!lead || lead.leaving) return;
+    const team = teamOf(lead);
+    if (!team.length) return;
+    const a = screenOf(lead.x, lead.y - 12);
+    ctx.save();
+    ctx.lineWidth = Math.max(1.5 * dpr, zoom * 0.8);
+    ctx.setLineDash([4 * dpr, 3 * dpr]);
+    ctx.lineDashOffset = (-t / 40) * dpr;
+    for (const m of team) {
+      const b = screenOf(m.x, m.y - 12);
+      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath();
+      ctx.moveTo(a.x + dpr, a.y + dpr);
+      ctx.lineTo(b.x + dpr, b.y + dpr);
+      ctx.stroke();
+      ctx.strokeStyle = h === lead || h === m ? '#f2c14e' : 'rgba(242,193,78,0.55)';
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   function screenOf(wx, wy) {
@@ -1586,9 +2641,47 @@
     ctx.fillStyle = fg;
     ctx.fillText(text, x, y + 2 * dpr);
     ctx.globalAlpha = 1;
+    return { x0: x - w / 2, x1: x + w / 2, y, h };
+  }
+
+  /**
+   * Context window as a coffee cup beside a lead's name: full when the conversation is fresh, drained as
+   * the context fills (amber, then red). A compaction refills it.
+   */
+  function drawCup(v, rect, side, alpha) {
+    if (!v.contextMax || !rect) return;
+    const left = Math.max(0, 1 - v.contextUsed / v.contextMax);
+    const h = rect.h;
+    const w = Math.round(h * 0.95);
+    let x = side < 0 ? rect.x0 - w - 2 * dpr : rect.x1 + 2 * dpr;
+    if (x < 2 || x + w > canvas.width - 2) x = side < 0 ? rect.x1 + 2 * dpr : rect.x0 - w - 2 * dpr; // no room: other side
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.fillStyle = 'rgba(24,22,34,0.78)';
+    roundRect(ctx, x, rect.y, w, h, 3 * dpr);
+    ctx.fill();
+    const bx = Math.round(x + w * 0.18);
+    const by = Math.round(rect.y + h * 0.2);
+    const bw = Math.round(w * 0.5);
+    const bh = Math.round(h * 0.62);
+    ctx.fillStyle = '#f4f1ea';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillRect(bx + bw, by + Math.round(bh * 0.2), Math.max(1, Math.round(dpr * 1.5)), Math.round(bh * 0.45)); // handle
+    const inner = Math.max(1, Math.round(dpr));
+    const level = Math.round((bh - inner * 2) * left);
+    ctx.fillStyle = left > 0.4 ? '#7a4a24' : left > 0.15 ? '#d9822b' : '#e5584f';
+    ctx.fillRect(bx + inner, by + bh - inner - level, bw - inner * 2, level);
+    ctx.globalAlpha = 1;
   }
 
   const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+
+  const FLASH_STYLE = {
+    skill: { icon: '✦ ', bg: 'rgba(255,214,102,0.96)' },
+    rule: { icon: '§ ', bg: 'rgba(205,180,255,0.96)' },
+    commit: { icon: '📦 ', bg: 'rgba(242,209,132,0.96)' },
+    push: { icon: '🚀 ', bg: 'rgba(255,176,130,0.96)' },
+    compact: { icon: '🗃 ', bg: 'rgba(170,220,255,0.96)' },
+  };
 
   /** The office name on the wall sign, fitted to the plate and drawn crisp in screen space. */
   function drawOfficeName() {
@@ -1657,7 +2750,8 @@
         const cx = anchor === 'right' ? p.x - half : p.x + half;
         const attention = s === 'permission' || s === 'question';
         const border = attention ? null : isLead(actor) ? '#f2c14e' : dept ? dept.color : null;
-        pill(label, cx, p.y, small, bg, fg, actor.alpha, border);
+        const rect = pill(label, cx, p.y, small, bg, fg, actor.alpha, border);
+        if (isLead(actor)) drawCup(actor.view, rect, anchor === 'right' ? -1 : 1, actor.alpha);
         ctx.font = `600 ${fontPx}px ${uiFont}`;
       } else if (waiting && actor.mode === 'lounge') {
         // Agents waiting for a call get smaller, quieter tags: the lounge can hold dozens.
@@ -1666,7 +2760,8 @@
         pill(trunc(text, 15), p.x, p.y, small, bg, fg, actor.alpha, dept ? dept.color + '99' : null);
         ctx.font = `600 ${fontPx}px ${uiFont}`;
       } else if (isLead(actor)) {
-        pill('★ ' + trunc(text, 22), p.x, p.y, fontPx, bg, fg, actor.alpha, s === 'permission' || s === 'question' ? null : '#f2c14e');
+        const rect = pill('★ ' + trunc(text, 22), p.x, p.y, fontPx, bg, fg, actor.alpha, s === 'permission' || s === 'question' ? null : '#f2c14e');
+        drawCup(actor.view, rect, 1, actor.alpha);
       } else {
         pill(trunc(text, 22), p.x, p.y, fontPx, bg, fg, actor.alpha, dept && s !== 'permission' && s !== 'question' ? dept.color : null);
       }
@@ -1677,9 +2772,9 @@
       const f = actor.flash;
       const h = headTop(actor);
       const p = screenOf(h.x, h.y - 18);
-      const label = (f.kind === 'skill' ? '✦ ' : '§ ') + trunc(f.name.split(':').pop(), 26);
-      const bg = f.kind === 'skill' ? 'rgba(255,214,102,0.96)' : 'rgba(205,180,255,0.96)';
-      pill(label, p.x, p.y - fontPx - 6 * dpr, fontPx, bg, '#1d1530', Math.min(1, (f.until - t) / 400));
+      const style = FLASH_STYLE[f.kind] || FLASH_STYLE.rule;
+      const text = f.kind === 'push' ? 'pushed' : f.kind === 'compact' ? 'context compacted' : f.kind === 'commit' ? trunc(f.name || 'commit', 30) : trunc(f.name.split(':').pop(), 26);
+      pill(style.icon + text, p.x, p.y - fontPx - 6 * dpr, fontPx, style.bg, '#1d1530', Math.min(1, (f.until - t) / 400));
     }
   }
 
@@ -1871,9 +2966,17 @@
       const teamLine = team.length
         ? `<div class="tip-sub">Team working for it: ${team.map((a) => escapeHtml(a.view.name)).join(', ')}</div>`
         : '';
+      const model = modelInfo(v.model);
+      const modelLine = model ? `<div class="tip-sub"><span class="dept-dot" style="background:${model.color}"></span>${escapeHtml(model.label)}</div>` : '';
+      const run = testRun(v);
+      const testLine = run
+        ? `<div class="tip-sub">${run.state === 'running' ? '🟡 Tests running' : run.state === 'passed' ? '🟢 Tests passed' : '🔴 Tests failed'} · ${escapeHtml(run.command)}${run.state === 'running' ? '' : ' · ' + ago(run.at)}</div>`
+        : '';
       html = `<div class="tip-title"><span class="lead-badge">★ Lead</span> ${escapeHtml(v.name)}</div>
         <div class="tip-sub">${v.agentType ? 'Agent: ' + escapeHtml(v.agentType) + ' · ' : ''}${escapeHtml(v.folder)}${v.external ? ' · external session' : ''} · ${where}</div>
+        ${modelLine}
         <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>
+        ${testLine}
         ${contextBar(v)}
         ${teamLine}
         ${skillsAndRules(v)}
@@ -1910,6 +3013,7 @@
     }
     const wp = worldFromEvent(e);
     const hit = hitTest(wp);
+    hoverActor = hit;
     signHover = !hit && overSign(wp);
     const plaque = !hit && !signHover ? overPlaque(wp) : null;
     plaqueHover = plaque ? plaque.id : null;
@@ -1917,11 +3021,13 @@
     if (hit) showTip(hit, e);
     else if (signHover) showSignTip(e);
     else if (plaque) showPlaqueTip(plaque, e);
+    else if (overResource(wp)) showResourceTip(overResource(wp), e);
     else if (overRack(wp)) showRackTip(e);
     else tip.hidden = true;
   });
   canvas.addEventListener('mouseleave', () => {
     tip.hidden = true;
+    hoverActor = null;
     signHover = false;
     plaqueHover = null;
   });
@@ -2024,6 +3130,7 @@
     if (soundOn) chime('done');
   };
 
+  document.getElementById('settingsBtn').onclick = () => vscode.postMessage({ type: 'openSettings' });
   const hooksBtn = document.getElementById('hooks');
   hooksBtn.onclick = () => vscode.postMessage({ type: 'installHooks' });
 
@@ -2317,6 +3424,7 @@
       }
     }
     for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
+    launchRockets(t);
 
     layout();
     drawWorld(t);
@@ -2328,6 +3436,7 @@
     drawDepartmentNames();
     drawBubbles(t);
     ctx.drawImage(world, offX, offY, WORLD_W * zoom, WORLD_H * zoom);
+    drawTeamLines(t);
     drawLabels(t);
     requestAnimationFrame(frame);
   }
@@ -2342,6 +3451,13 @@
     openLauncher,
     actors,
     pool,
+    outbox,
+    TUNE,
+    /** Pretend it's this hour (0-24), or null for the real time. */
+    setHour(h) {
+      hourOverride = h;
+      skyKey = '';
+    },
     /** World px -> client px (for tests). */
     toClient(wx, wy) {
       const r = canvas.getBoundingClientRect();
