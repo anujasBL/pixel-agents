@@ -68,6 +68,12 @@
         "icon": "$(layout)"
       },
       {
+        "command": "pixelOffice.openSettings",
+        "title": "Open Settings",
+        "category": "Pixel Office",
+        "icon": "$(gear)"
+      },
+      {
         "command": "pixelOffice.installHooks",
         "title": "Install Claude Code Hooks (precise status)",
         "category": "Pixel Office"
@@ -84,6 +90,11 @@
           "command": "pixelOffice.newAgent",
           "when": "view == pixelOffice.view",
           "group": "navigation"
+        },
+        {
+          "command": "pixelOffice.openSettings",
+          "when": "view == pixelOffice.view",
+          "group": "navigation@9"
         }
       ]
     },

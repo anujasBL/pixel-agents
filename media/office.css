@@ -602,3 +602,8 @@ select {
 .layout-desc {
   opacity: 0.75;
 }
+
+#settingsBtn svg {
+  display: block;
+  margin: 2px auto;
+}

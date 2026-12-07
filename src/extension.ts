@@ -42,6 +42,10 @@ async function pickOfficeLayout(): Promise<void> {
   if (pick) await setOfficeLayout(pick.id);
 }
 
+function openSettings(context: vscode.ExtensionContext): Thenable<unknown> {
+  return vscode.commands.executeCommand('workbench.action.openSettings', '@ext:' + context.extension.id);
+}
+
 async function renameOffice(): Promise<void> {
   const name = await vscode.window.showInputBox({
     title: 'Name this office',
@@ -240,6 +244,9 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       case 'renameOffice':
         await renameOffice();
         break;
+      case 'openSettings':
+        await openSettings(this.context);
+        break;
       case 'setLayout':
         await setOfficeLayout(String(m.layout));
         break;
@@ -276,6 +283,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     <div class="spacer"></div>
     <button id="layoutBtn" class="ghost" title="Change the office layout" aria-haspopup="true">Layout</button>
     <button id="hooks" class="ghost" hidden title="Install Claude Code hooks for exact approval / done detection">Precise status</button>
+    <button id="settingsBtn" class="icon" title="Pixel Office settings" aria-label="Pixel Office settings"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
     <button id="sound" class="icon" title="Sound when an agent needs you"></button>
     <button id="zoomOut" class="icon" title="Zoom out">−</button>
     <button id="zoomFit" class="icon" title="Fit office to panel">⤢</button>
@@ -347,6 +355,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('pixelOffice.newAgent', () => provider.openLauncher()),
     vscode.commands.registerCommand('pixelOffice.renameOffice', () => renameOffice()),
     vscode.commands.registerCommand('pixelOffice.changeLayout', () => pickOfficeLayout()),
+    vscode.commands.registerCommand('pixelOffice.openSettings', () => openSettings(context)),
     vscode.commands.registerCommand('pixelOffice.installHooks', () => installHooks(context.extensionUri)),
     vscode.commands.registerCommand('pixelOffice.uninstallHooks', () => uninstallHooks()),
   );
