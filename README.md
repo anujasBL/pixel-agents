@@ -43,6 +43,40 @@ needs your approval, and heads back to the lounge when it's done.
   ones: Security → QA, Architecture → BA, Data → Dev, DevOps and Docs & Release → Support. To choose
   yourself, add `department: QA` to an agent's front matter or use `pixelOffice.departmentOverrides`.
   Session leads take the back-row desks, so the front rows stay free for department agents.
+- **Rules cabinet & skills library.** In the office's back-right corner stand a filing cabinet and a
+  bookcase. When an agent loads a rule (CLAUDE.md, `.claude/rules`, memory) it gets up, pulls out a
+  cabinet drawer, carries a manila folder back to its seat and reads it. When it uses a skill it fetches
+  a gold manual from the bookcase the same way. Several rules loaded together are fetched in one trip.
+  Hover the cabinet or bookcase to see every rule or skill in use in the office and who has it.
+- **Office equipment.** Along the front wall stand a printer, a web globe and a "Ship it" outbox:
+  - **Printer**: when an agent writes a doc (`.md`, `.txt`, `.rst`, `.adoc`…) it walks over, the
+    pages feed out, and it brings back a printout that lies on its desk for a while. Hover the printer
+    for the recent print log.
+  - **Web globe**: while an agent searches or browses the web it stands at the globe, which spins fast
+    and sends out signal waves.
+  - **Ship it outbox**: each `git commit` is a parcel the agent carries to the outbox (even if its turn
+    has just ended). A `git push` launches a rocket from the outbox out through the window, taking the
+    parcels with it. Hover the outbox for the commits waiting to be pushed and the last push.
+  - **Whiteboard**: after 20 s of thinking without a break an agent goes to the whiteboard and fills a
+    fresh sheet with notes and a diagram (a light bulb when it's got it). If someone else has the board,
+    it paces beside its desk instead.
+- **At the desk.**
+  - **Tests**: a lamp on the monitor (or laptop) blinks amber while tests run (`npm test`, `pytest`,
+    `dotnet test`, `go test`…), turns green when they pass and red with a puff of smoke when they fail.
+  - **Terminal**: a green glow spills round the screen while a command runs; back-row laptops show the prompt.
+  - **Search**: a magnifier sweeps over the page.
+  - **Approval or question**: the agent puts its hand up; waiting for approval, it rings a bell.
+  - **Model**: the desk's nameplate (or laptop logo) shows the model in its colour: Opus purple,
+    Sonnet blue, Haiku green, Fable orange. The tooltip names the model.
+- **Context as coffee.** A cup beside each lead's name tag drains as the context window fills (amber,
+  then red). Past 85 % the agent yawns. When the conversation is compacted, it files a box of old
+  context in the rules cabinet and the cup is full again.
+- **Teamwork.** A lead calling an agent throws it a paper plane; the agent flies a yellow one back when
+  it reports. Hover a lead or a team member to tie the team together with dashed gold lines.
+- **Time of day.** The windows show the real sky (dawn, day with clouds, sunset, night with stars and a
+  moon), the wall clock tells the local time, and after dark the office dims to lamp light at occupied
+  seats and the glow of the lounge's screens and machines.
+- **Settings.** The ⚙ button in the toolbar (or *Pixel Office: Open Settings*) opens the extension's settings.
 - **Office layout.** The **Layout** button in the toolbar (or *Pixel Office: Change Office Layout*)
   picks the furniture; each option shows a small floor plan in your department colours:
   - **Team tables** (default): two shared 4-seat tables per department, 8 seats each. Two sit facing
