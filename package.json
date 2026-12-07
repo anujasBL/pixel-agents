@@ -1,0 +1,196 @@
+{
+  "name": "pixel-office",
+  "displayName": "Pixel Office for Claude Code",
+  "description": "A pixel-art office where your Claude Code agents come to life as animated characters.",
+  "version": "0.7.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "agents",
+    "pixel art",
+    "ai"
+  ],
+  "icon": "media/icon.png",
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "pixelOffice",
+          "title": "Pixel Office",
+          "icon": "media/panel-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "pixelOffice": [
+        {
+          "type": "webview",
+          "id": "pixelOffice.view",
+          "name": "Office"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "pixelOffice.newAgent",
+        "title": "New Claude Agent",
+        "category": "Pixel Office",
+        "icon": "$(add)"
+      },
+      {
+        "command": "pixelOffice.show",
+        "title": "Show Office",
+        "category": "Pixel Office"
+      },
+      {
+        "command": "pixelOffice.renameOffice",
+        "title": "Rename Office",
+        "category": "Pixel Office",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "pixelOffice.changeLayout",
+        "title": "Change Office Layout",
+        "category": "Pixel Office",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "pixelOffice.installHooks",
+        "title": "Install Claude Code Hooks (precise status)",
+        "category": "Pixel Office"
+      },
+      {
+        "command": "pixelOffice.uninstallHooks",
+        "title": "Remove Claude Code Hooks",
+        "category": "Pixel Office"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "pixelOffice.newAgent",
+          "when": "view == pixelOffice.view",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Pixel Office",
+      "properties": {
+        "pixelOffice.officeName": {
+          "type": "string",
+          "default": "",
+          "maxLength": 40,
+          "description": "Name shown on the office wall sign and in the panel title. Empty = the workspace name. Click the sign to rename."
+        },
+        "pixelOffice.layout": {
+          "type": "string",
+          "enum": [
+            "teamTables",
+            "bullpen",
+            "desks",
+            "cubicles"
+          ],
+          "enumDescriptions": [
+            "Team tables: two shared 4-seat tables per department column (40 seats in the office)",
+            "Bullpen: three team tables per department column (60 seats), for big rosters",
+            "Desks: one desk each, 3 per department column (15 seats)",
+            "Cubicles: desks with partition walls trimmed in the department colour (15 seats)"
+          ],
+          "default": "teamTables",
+          "description": "How the office is furnished. Also changed with the Layout button in the office toolbar."
+        },
+        "pixelOffice.agentRoster": {
+          "type": "string",
+          "enum": [
+            "all",
+            "project",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Project agents (.claude/agents in each workspace folder) and your own (~/.claude/agents)",
+            "Only the workspace's .claude/agents",
+            "Don't show custom agents in the lounge"
+          ],
+          "default": "all",
+          "description": "Show your custom Claude Code agents as characters waiting in the lounge. When a session calls one, it walks to a desk and works."
+        },
+        "pixelOffice.departments": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Group the office desks into departments (Dev, QA, BA, UI & UX, Support, …) worked out from your custom agents. Called agents sit in their department's column."
+        },
+        "pixelOffice.departmentOverrides": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "markdownDescription": "Put an agent in a department yourself, e.g. `{ \"code-reviewer\": \"QA\", \"wiki-writer\": \"Docs\" }`. An agent file can also say `department: QA` in its front matter."
+        },
+        "pixelOffice.claudeCommand": {
+          "type": "string",
+          "default": "claude",
+          "description": "Command used to start Claude Code in a new terminal."
+        },
+        "pixelOffice.claudeArgs": {
+          "type": "string",
+          "default": "",
+          "description": "Extra arguments appended when launching Claude Code (for example: --model opus)."
+        },
+        "pixelOffice.showExternalSessions": {
+          "type": "boolean",
+          "default": true,
+          "description": "Also show Claude Code sessions for this workspace that were started outside Pixel Office (other terminals, the Claude Code extension)."
+        },
+        "pixelOffice.externalIdleMinutes": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "description": "Remove an external session from the office after this many minutes without activity."
+        },
+        "pixelOffice.permissionTimeoutSeconds": {
+          "type": "number",
+          "default": 7,
+          "minimum": 0,
+          "description": "Without hooks installed: when a tool call gets no result for this long, assume Claude is waiting for your approval. 0 disables the guess."
+        },
+        "pixelOffice.sound": {
+          "type": "boolean",
+          "default": true,
+          "description": "Play a short chime when an agent needs your attention."
+        },
+        "pixelOffice.contextWindow": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Context window size in tokens for the context meter. 0 = automatic (200k, or 1M for [1m] models / when usage exceeds 200k)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "npm run compile && vsce package --skip-license --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.6.0"
+  }
+}
