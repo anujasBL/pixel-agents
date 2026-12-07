@@ -38,7 +38,8 @@ export interface RuleLoad {
 
 /** Something worth a short on-screen flash. */
 export interface OfficeEvent {
-  kind: 'skill' | 'rule';
+  /** compact = the conversation was compacted; commit / push = a git commit or push succeeded. */
+  kind: 'skill' | 'rule' | 'compact' | 'commit' | 'push';
   name: string;
   at: number;
 }
@@ -70,6 +71,17 @@ export interface AgentView extends ActivityView {
   rules: RuleLoad[];
   events: OfficeEvent[];
   mcp: McpUse[];
+  /** The model of the latest reply, e.g. claude-opus-5-5. */
+  model?: string;
+  /** The latest test run seen in a shell command. */
+  test?: TestRun;
+}
+
+export interface TestRun {
+  state: 'running' | 'passed' | 'failed';
+  command: string;
+  /** epoch ms it started or finished */
+  at: number;
 }
 
 /** One line of ~/.pixel-office/events.jsonl, written by the hook script. */

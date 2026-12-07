@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { describeTool, LONG_RUNNING_TOOLS, parseMcpName, QUESTION_TOOLS, short } from './toolInfo';
-import { ActivityView, HookEvent, McpUse, OfficeEvent, RuleLoad, SkillUse, SubagentView } from './types';
+import { ActivityView, HookEvent, McpUse, OfficeEvent, RuleLoad, SkillUse, SubagentView, TestRun } from './types';
 
 const MAX_READ = 8 * 1024 * 1024;
 
@@ -108,6 +108,17 @@ const SKILL_REPEAT_MS = 30_000;
 const RULE_REPEAT_MS = 5 * 60_000;
 const MAX_EVENTS = 20;
 
+/** Shell commands that run a test suite. */
+const TEST_COMMAND =
+  /\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|\b(?:jest|vitest|pytest|mocha|phpunit|rspec|karma)\b|\bnpx\s+playwright\s+test\b|\b(?:dotnet|go|cargo|ng|deno)\s+test\b|\b(?:mvn|mvnw|gradle|gradlew)\b[^|;&]*\btest\b|\bpython\s+-m\s+(?:pytest|unittest)\b/i;
+/** Test output that means failure even when the command exited 0. */
+const TEST_FAILURE = /\b[1-9]\d*\s+(?:failed|failing|failures?)\b|\bFailed:\s*[1-9]|^FAIL\b|\bTests? failed\b|\bBUILD FAILED\b/m;
+
+function shortCommand(c: string): string {
+  const line = c.split('\n')[0].trim();
+  return line.length > 60 ? line.slice(0, 59) + '…' : line;
+}
+
 /** Short display name for an instruction/rule file. */
 export function ruleName(p: string): string {
   const base = path.basename(p);
@@ -148,6 +159,12 @@ export class SessionTracker {
   private lastLineAt = 0;
   contextUsed = 0;
   requestedModel = '';
+  /** Model of the latest assistant reply. */
+  model = '';
+  /** Latest test run seen in a Bash / PowerShell command. */
+  test?: TestRun;
+  /** Shell tool calls we wait on: test runs and git commit / push. */
+  private watchedShell = new Map<string, { test?: string; git?: ('commit' | 'push')[]; message?: string }>();
   permissionMode = '';
   title?: string;
 
@@ -206,6 +223,7 @@ export class SessionTracker {
         return;
       case 'system':
         if (o.subtype === 'stop_hook_summary' && !this.sidechain) this.endTurn();
+        if (o.subtype === 'compact_boundary') this.pushEvent({ kind: 'compact', name: 'context', at: this.at(now) });
         return;
       case 'user':
         this.onUser(o, now);
@@ -290,7 +308,11 @@ export class SessionTracker {
     if (typeof o.permissionMode === 'string') this.permissionMode = o.permissionMode;
     const c = o.message?.content;
     if (Array.isArray(c) && c.some((b: any) => b?.type === 'tool_result')) {
-      for (const b of c) if (b?.type === 'tool_result') this.pending.delete(b.tool_use_id);
+      for (const b of c) {
+        if (b?.type !== 'tool_result') continue;
+        this.pending.delete(b.tool_use_id);
+        this.onShellResult(b, this.at(_now));
+      }
       this.clearAttention();
       this.turnActive = true;
       return;
@@ -328,6 +350,7 @@ export class SessionTracker {
       if (total > 0) this.contextUsed = total;
     }
     if (typeof o.requestedModel === 'string') this.requestedModel = o.requestedModel;
+    if (typeof m.model === 'string' && m.model.startsWith('claude')) this.model = m.model;
 
     const content: any[] = Array.isArray(m.content) ? m.content : [];
     this.turnActive = true;
@@ -337,6 +360,7 @@ export class SessionTracker {
       if (b?.type === 'tool_use' && typeof b.id === 'string') {
         this.pending.set(b.id, { id: b.id, name: String(b.name ?? 'tool'), input: b.input, startedAt: now });
         if (b.name === 'Skill' && typeof b.input?.skill === 'string') this.noteSkill(b.input.skill, this.at(now), true);
+        if ((b.name === 'Bash' || b.name === 'PowerShell') && typeof b.input?.command === 'string') this.onShellCommand(b.id, b.input.command, this.at(now));
         const mcp = parseMcpName(String(b.name ?? ''));
         if (mcp) {
           const use = this.mcp.get(mcp.server) ?? { server: mcp.server, count: 0, last: 0, lastTool: '' };
@@ -349,6 +373,45 @@ export class SessionTracker {
     }
     if (o.isApiErrorMessage || (m.stop_reason === 'end_turn' && content.some((b) => b?.type === 'text'))) {
       this.endTurn();
+    }
+  }
+
+  /** Remember shell commands that run tests or commit / push, to read their outcome from the result. */
+  private onShellCommand(id: string, command: string, at: number): void {
+    const watch: { test?: string; git?: ('commit' | 'push')[]; message?: string } = {};
+    if (TEST_COMMAND.test(command)) {
+      watch.test = shortCommand(command);
+      this.test = { state: 'running', command: watch.test, at };
+    }
+    const git: ('commit' | 'push')[] = [];
+    if (/\bgit\s+(-C\s+\S+\s+)?commit\b/.test(command)) git.push('commit');
+    if (/\bgit\s+(-C\s+\S+\s+)?push\b/.test(command)) git.push('push');
+    if (git.length) {
+      watch.git = git;
+      const msg = /\s-m\s+(?:"([^"\n]+)|'([^'\n]+)|(\S+))/.exec(command);
+      const heredoc = /<<\s*'?EOF'?\s*\n([^\n]+)/.exec(command);
+      watch.message = (msg && (msg[1] || msg[2] || msg[3])) || (heredoc && heredoc[1]) || undefined;
+    }
+    if (watch.test || watch.git) this.watchedShell.set(id, watch);
+  }
+
+  private onShellResult(b: any, at: number): void {
+    const watch = this.watchedShell.get(b.tool_use_id);
+    if (!watch) return;
+    this.watchedShell.delete(b.tool_use_id);
+    const text =
+      typeof b.content === 'string'
+        ? b.content
+        : Array.isArray(b.content)
+          ? b.content.map((x: any) => (typeof x?.text === 'string' ? x.text : '')).join('\n')
+          : '';
+    const failed = b.is_error === true || TEST_FAILURE.test(text);
+    if (watch.test) this.test = { state: failed ? 'failed' : 'passed', command: watch.test, at };
+    if (watch.git && b.is_error !== true) {
+      for (const kind of watch.git) {
+        const name = kind === 'commit' ? (watch.message ?? 'commit').trim().slice(0, 80) : 'push';
+        this.pushEvent({ kind, name, at });
+      }
     }
   }
 

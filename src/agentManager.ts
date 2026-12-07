@@ -317,6 +317,8 @@ export class AgentManager implements vscode.Disposable {
           rules: [...t.rules.values()].sort((x, y) => y.last - x.last).slice(0, 40),
           events: t.events,
           mcp: [...t.mcp.values()].sort((x, y) => y.last - x.last),
+          ...(t.model || t.requestedModel ? { model: t.model || t.requestedModel } : {}),
+          ...(t.test ? { test: t.test } : {}),
           ...t.activityView(now, delay),
         };
       });

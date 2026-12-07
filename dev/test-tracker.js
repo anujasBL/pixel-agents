@@ -182,6 +182,60 @@ tr2.poll(2);
 assert.strictEqual(tr2.turnActive, true);
 console.log('chunked writes: ok');
 
+// Test runs, git commit / push, compaction, model
+{
+  const f3 = path.join(dir, 'shell.jsonl');
+  fs.writeFileSync(f3, '');
+  const w = (o) => fs.appendFileSync(f3, JSON.stringify({ timestamp: new Date().toISOString(), sessionId: 'shell', ...o }) + '\n');
+  const tr3 = new SessionTracker('shell', () => f3, 'start');
+  let t3 = 5_000_000;
+  const poll = () => tr3.poll((t3 += 100));
+  const bash = (id, command) =>
+    w({ type: 'assistant', message: { model: 'claude-sonnet-5-5', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  const result = (id, content, is_error) => w({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, ...(is_error ? { is_error } : {}) }] } });
+
+  w({ type: 'user', message: { content: 'run the tests' } });
+  bash('b1', 'cd app && npm test');
+  poll();
+  assert.strictEqual(tr3.model, 'claude-sonnet-5-5');
+  assert.deepStrictEqual([tr3.test.state, tr3.test.command], ['running', 'cd app && npm test']);
+  result('b1', 'Tests: 2 failed, 40 passed');
+  poll();
+  assert.strictEqual(tr3.test.state, 'failed', 'failure text counts even on exit 0');
+  bash('b2', 'dotnet test src/App.Tests');
+  result('b2', 'Passed!  - Failed: 0, Passed: 12');
+  poll();
+  assert.strictEqual(tr3.test.state, 'passed');
+  bash('b3', 'npx vitest run');
+  result('b3', 'Exit code 1\nboom', true);
+  poll();
+  assert.strictEqual(tr3.test.state, 'failed', 'is_error means failed');
+  bash('b4', 'npm run build');
+  result('b4', 'ok');
+  poll();
+  assert.strictEqual(tr3.test.command, 'npx vitest run', 'a build is not a test run');
+
+  bash('g1', 'git add -A && git commit -m "Fix login redirect" && git push origin main');
+  result('g1', '[main 1a2b3c] Fix login redirect');
+  poll();
+  const kinds = tr3.events.map((e) => e.kind + ':' + e.name);
+  assert.ok(kinds.includes('commit:Fix login redirect'), kinds.join());
+  assert.ok(kinds.includes('push:push'), kinds.join());
+  bash('g2', 'git commit -m "nope"');
+  result('g2', 'Exit code 1\nnothing to commit', true);
+  poll();
+  assert.ok(!tr3.events.some((e) => e.name === 'nope'), 'a failed commit is not an event');
+  bash('g3', 'git status');
+  result('g3', 'clean');
+  poll();
+  assert.strictEqual(tr3.events.filter((e) => e.kind === 'commit').length, 1);
+
+  w({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted' });
+  poll();
+  assert.ok(tr3.events.some((e) => e.kind === 'compact'));
+  console.log('tests, git and compaction: ok');
+}
+
 // Departments
 {
   const { classifyAgent, assignDepartments } = require('../out/agents');
