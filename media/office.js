@@ -1,4 +1,4 @@
-// Pixel Office webview: renders the office + lounge and the agents, talks to the extension.
+// Pixel HQ webview: renders the office + lounge and the agents, talks to the extension.
 //
 // Busy agents work at their desk in the office (left room). Agents waiting for you
 // (turn finished, or freshly launched) relax in the lounge (right room) until called.
@@ -1273,7 +1273,7 @@
 
   /**
    * How the world is shown. Wide: office and lounge side by side, as built. Stacked: the office on top and
-   * the lounge underneath, for a tall, narrow pane (Pixel Office beside the Claude Code chat). Only the
+   * the lounge underneath, for a tall, narrow pane (Pixel HQ beside the Claude Code chat). Only the
    * picture is rearranged: each strip is a slice of the same world, so walking and seating don't change.
    * The partition column belongs to both strips (the office's right wall, the lounge's left wall).
    */
@@ -3851,7 +3851,7 @@
   }
 
   function renderSettingsMenu() {
-    settingsMenu.innerHTML = '<div class="menu-title">Pixel Office</div>';
+    settingsMenu.innerHTML = '<div class="menu-title">Pixel HQ</div>';
     for (const item of FEATURE_ITEMS) {
       if (item.section) {
         const h = document.createElement('div');
@@ -4136,14 +4136,14 @@
       const tipText = v.status === 'permission' && !features.approveFromOffice ? ' Or turn on <b>Approve from the office</b> in ⚙ to answer here next time.' : '';
       html += `<div class="card-hint">${v.status === 'question' ? 'It has a question for you.' : 'It needs your approval.'} Answer in ${where}.${tipText}</div>`;
     }
-    html += `<div class="card-actions"><button type="button" data-act="chat" title="Show the conversation">💬 Chat</button><button type="button" data-act="open"${v.channel === 'none' ? ' disabled title="It runs in a terminal outside Pixel Office"' : ''}>${OPEN_LABEL[v.channel] || 'Open'}</button>`;
+    html += `<div class="card-actions"><button type="button" data-act="chat" title="Show the conversation">💬 Chat</button><button type="button" data-act="open"${v.channel === 'none' ? ' disabled title="It runs in a terminal outside Pixel HQ"' : ''}>${OPEN_LABEL[v.channel] || 'Open'}</button>`;
     if (busy && v.channel !== 'none') html += `<button type="button" data-act="stop" title="${v.channel === 'terminal' ? 'Press Esc in its terminal' : 'Opens its chat: press Esc there'}">■ Stop</button>`;
     html += '</div>';
     cardEl.querySelector('.card-top').innerHTML = html;
     const input = cardEl.querySelector('.card-msg input');
     const send = cardEl.querySelector('.card-msg button');
     input.placeholder =
-      v.channel === 'terminal' ? `Message ${v.name}…` : v.channel === 'chat' ? `Message ${v.name} (opens its chat)…` : 'Runs outside Pixel Office: no messages';
+      v.channel === 'terminal' ? `Message ${v.name}…` : v.channel === 'chat' ? `Message ${v.name} (opens its chat)…` : 'Runs outside Pixel HQ: no messages';
     input.disabled = send.disabled = v.channel === 'none';
     updateCardCountdown();
     if (card.h !== undefined && card.h !== cardEl.offsetHeight) placeCard();
@@ -4524,7 +4524,7 @@
         ? `Message ${v.name}… (Enter to send)`
         : v.channel === 'chat'
           ? `Message ${v.name}… (opens its chat tab to send)`
-          : 'Runs outside Pixel Office: read only';
+          : 'Runs outside Pixel HQ: read only';
     updateChatCountdown();
   }
 

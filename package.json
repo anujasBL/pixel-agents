@@ -37,7 +37,7 @@
       "panel": [
         {
           "id": "pixelOffice",
-          "title": "Pixel Office",
+          "title": "Pixel HQ",
           "icon": "media/panel-icon.svg"
         }
       ]
@@ -55,47 +55,47 @@
       {
         "command": "pixelOffice.newAgent",
         "title": "New Claude Agent",
-        "category": "Pixel Office",
+        "category": "Pixel HQ",
         "icon": "$(add)"
       },
       {
         "command": "pixelOffice.show",
         "title": "Show Office",
-        "category": "Pixel Office"
+        "category": "Pixel HQ"
       },
       {
         "command": "pixelOffice.renameOffice",
         "title": "Rename Office",
-        "category": "Pixel Office",
+        "category": "Pixel HQ",
         "icon": "$(edit)"
       },
       {
         "command": "pixelOffice.changeLayout",
         "title": "Change Office Layout",
-        "category": "Pixel Office",
+        "category": "Pixel HQ",
         "icon": "$(layout)"
       },
       {
         "command": "pixelOffice.changeOrientation",
         "title": "Change Office Orientation (wide / stacked)",
-        "category": "Pixel Office",
+        "category": "Pixel HQ",
         "icon": "$(split-vertical)"
       },
       {
         "command": "pixelOffice.openSettings",
         "title": "Open Settings",
-        "category": "Pixel Office",
+        "category": "Pixel HQ",
         "icon": "$(gear)"
       },
       {
         "command": "pixelOffice.installHooks",
         "title": "Install Claude Code Hooks (precise status)",
-        "category": "Pixel Office"
+        "category": "Pixel HQ"
       },
       {
         "command": "pixelOffice.uninstallHooks",
         "title": "Remove Claude Code Hooks",
-        "category": "Pixel Office"
+        "category": "Pixel HQ"
       }
     ],
     "menus": {
@@ -113,7 +113,7 @@
       ]
     },
     "configuration": {
-      "title": "Pixel Office",
+      "title": "Pixel HQ",
       "properties": {
         "pixelOffice.officeName": {
           "type": "string",
@@ -194,7 +194,7 @@
         "pixelOffice.showExternalSessions": {
           "type": "boolean",
           "default": true,
-          "description": "Also show Claude Code sessions for this workspace that were started outside Pixel Office (other terminals, the Claude Code extension)."
+          "description": "Also show Claude Code sessions for this workspace that were started outside Pixel HQ (other terminals, the Claude Code extension)."
         },
         "pixelOffice.externalIdleMinutes": {
           "type": "number",
@@ -216,7 +216,7 @@
         "pixelOffice.muted": {
           "type": "boolean",
           "default": false,
-          "description": "Mute every Pixel Office sound (chimes, action tones and music). Toggled with the speaker button."
+          "description": "Mute every Pixel HQ sound (chimes, action tones and music). Toggled with the speaker button."
         },
         "pixelOffice.actionTones": {
           "type": "boolean",
@@ -246,7 +246,7 @@
         "pixelOffice.approveFromOffice": {
           "type": "boolean",
           "default": false,
-          "description": "Answer Claude's permission requests in the office (Allow / Deny / Deny & stop). While the office is visible, a request waits up to pixelOffice.approvalWaitSeconds for your answer there before Claude Code shows its usual dialog. Needs the Pixel Office hooks."
+          "description": "Answer Claude's permission requests in the office (Allow / Deny / Deny & stop). While the office is visible, a request waits up to pixelOffice.approvalWaitSeconds for your answer there before Claude Code shows its usual dialog. Needs the Pixel HQ hooks."
         },
         "pixelOffice.approvalWaitSeconds": {
           "type": "number",

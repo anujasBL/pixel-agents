@@ -118,9 +118,9 @@ export function writeDecision(requestId: string, decision: OfficeDecision): bool
     decision === 'allow'
       ? { behavior: 'allow' }
       : decision === 'deny'
-        ? { behavior: 'deny', message: 'Denied from Pixel Office.' }
+        ? { behavior: 'deny', message: 'Denied from Pixel HQ.' }
         : decision === 'stop'
-          ? { behavior: 'deny', message: 'Denied from Pixel Office. Stop and wait for the user.', interrupt: true }
+          ? { behavior: 'deny', message: 'Denied from Pixel HQ. Stop and wait for the user.', interrupt: true }
           : { behavior: 'ask' };
   try {
     fs.mkdirSync(DECISIONS_DIR, { recursive: true });
@@ -154,7 +154,7 @@ function nodeAvailable(): Promise<boolean> {
 export async function installHooks(extensionUri: vscode.Uri): Promise<void> {
   const file = settingsFile();
   const pick = await vscode.window.showInformationMessage(
-    'Install Pixel Office hooks into Claude Code?',
+    'Install Pixel HQ hooks into Claude Code?',
     {
       modal: true,
       detail:
@@ -167,7 +167,7 @@ export async function installHooks(extensionUri: vscode.Uri): Promise<void> {
   if (pick !== 'Install') return;
 
   if (!(await nodeAvailable())) {
-    vscode.window.showErrorMessage('Pixel Office hooks need Node.js on your PATH ("node" was not found). Status falls back to transcript-based detection.');
+    vscode.window.showErrorMessage('Pixel HQ hooks need Node.js on your PATH ("node" was not found). Status falls back to transcript-based detection.');
     return;
   }
 
@@ -196,7 +196,7 @@ export async function installHooks(extensionUri: vscode.Uri): Promise<void> {
   if (fs.existsSync(file)) fs.copyFileSync(file, file + '.pixel-office-backup');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
-  vscode.window.showInformationMessage('Pixel Office hooks installed. Restart running Claude sessions to use them.');
+  vscode.window.showInformationMessage('Pixel HQ hooks installed. Restart running Claude sessions to use them.');
 }
 
 export async function uninstallHooks(): Promise<void> {
@@ -209,7 +209,7 @@ export async function uninstallHooks(): Promise<void> {
     return;
   }
   if (!settings.hooks) {
-    vscode.window.showInformationMessage('No Pixel Office hooks found.');
+    vscode.window.showInformationMessage('No Pixel HQ hooks found.');
     return;
   }
   let removed = 0;
@@ -223,10 +223,10 @@ export async function uninstallHooks(): Promise<void> {
   }
   if (!Object.keys(settings.hooks).length) delete settings.hooks;
   if (!removed) {
-    vscode.window.showInformationMessage('No Pixel Office hooks found.');
+    vscode.window.showInformationMessage('No Pixel HQ hooks found.');
     return;
   }
   fs.copyFileSync(file, file + '.pixel-office-backup');
   fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
-  vscode.window.showInformationMessage(`Removed ${removed} Pixel Office hook entr${removed === 1 ? 'y' : 'ies'}.`);
+  vscode.window.showInformationMessage(`Removed ${removed} Pixel HQ hook entr${removed === 1 ? 'y' : 'ies'}.`);
 }

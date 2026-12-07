@@ -10,7 +10,7 @@ const VIEW_ID = 'pixelOffice.view';
 /** The office name: the setting, else the workspace name, else a generic one. */
 function officeName(): string {
   const set = vscode.workspace.getConfiguration('pixelOffice').get<string>('officeName', '').trim();
-  return set || vscode.workspace.name || 'Pixel Office';
+  return set || vscode.workspace.name || 'Pixel HQ';
 }
 
 const LAYOUTS = ['teamTables', 'bullpen', 'desks', 'cubicles'] as const;
@@ -335,7 +335,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
           this.updatePresence();
           if (m.on && !hooksInstalled(this.context.extensionUri)) {
             const pick = await vscode.window.showInformationMessage(
-              'Approving from the office needs the Pixel Office hooks (Precise status), up to date.',
+              'Approving from the office needs the Pixel HQ hooks (Precise status), up to date.',
               'Install hooks',
             );
             if (pick) {
@@ -388,7 +388,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <link rel="stylesheet" href="${uri('office.css')}">
-<title>Pixel Office</title>
+<title>Pixel HQ</title>
 </head>
 <body data-layout="${officeLayout()}" data-orientation="${officeOrientation()}" data-lead-table="${officeFeatures().leadTable ? 'on' : 'off'}">
 <div id="app">
@@ -399,7 +399,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     <button id="orientBtn" class="icon" title="Orientation"></button>
     <button id="layoutBtn" class="ghost" title="Change the office layout" aria-haspopup="true">Layout</button>
     <button id="hooks" class="ghost" hidden title="Install Claude Code hooks for exact approval / done detection">Precise status</button>
-    <button id="settingsBtn" class="icon" title="Pixel Office settings: sounds, speech bubbles, leads table…" aria-label="Pixel Office settings" aria-haspopup="true"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
+    <button id="settingsBtn" class="icon" title="Pixel HQ settings: sounds, speech bubbles, leads table…" aria-label="Pixel HQ settings" aria-haspopup="true"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
     <button id="sound" class="icon" title="Mute all sounds"></button>
     <button id="zoomOut" class="icon" title="Zoom out">−</button>
     <button id="zoomFit" class="icon" title="Fit office to panel">⤢</button>

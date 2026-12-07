@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Pixel Office hook for Claude Code.
+// Pixel HQ hook for Claude Code.
 // Appends one compact line per event to ~/.pixel-office/events.jsonl so the VS Code
 // extension can show precise agent status. It never alters what Claude does on its own.
 //
@@ -85,7 +85,7 @@ function awaitDecision(wait) {
       d = null;
     }
     if (d && (d.behavior === 'allow' || d.behavior === 'deny')) {
-      const decision = d.behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: String(d.message || 'Denied from Pixel Office'), ...(d.interrupt ? { interrupt: true } : {}) };
+      const decision = d.behavior === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: String(d.message || 'Denied from Pixel HQ'), ...(d.interrupt ? { interrupt: true } : {}) };
       // Exit once the answer is flushed: a pipe write can still be pending when write() returns.
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } }), done);
       return;
