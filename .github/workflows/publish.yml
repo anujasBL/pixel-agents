@@ -14,6 +14,10 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Each publish step runs only when its token secret is set.
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
       - uses: actions/checkout@v4
 
@@ -39,15 +43,12 @@ jobs:
           npx vsce package --out pixel-hq.vsix
 
       - name: Publish to VS Code Marketplace
+        if: env.VSCE_PAT != ''
         run: npx vsce publish --packagePath pixel-hq.vsix
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX
         if: env.OVSX_PAT != ''
         run: npx ovsx publish pixel-hq.vsix
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
       - name: Attach .vsix to a GitHub release
         if: startsWith(github.ref, 'refs/tags/')
