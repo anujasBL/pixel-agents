@@ -1,4 +1,4 @@
-# Pixel Office for Claude Code
+# Pixel HQ for Claude Code
 
 A tiny pixel-art office in your VS Code panel where every Claude Code agent is a character.
 Agents waiting for you relax in the **lounge**; when you give one a task it hurries to its **desk**
@@ -247,8 +247,8 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 
 ```bash
 npm install
-npm run package          # compiles and produces pixel-office-0.1.0.vsix
-code --install-extension pixel-office-0.1.0.vsix
+npm run package          # compiles and produces pixel-hq-<version>.vsix
+code --install-extension pixel-hq-<version>.vsix
 ```
 
 Then open the **Pixel Office** tab in the bottom panel (or run **Pixel Office: Show Office**).
