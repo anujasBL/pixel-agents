@@ -126,3 +126,20 @@ export function describeTool(name: string, input: any): ToolDescription {
   }
   return { activity: 'type', icon: 'tool', label: name };
 }
+
+/**
+ * Does a Claude Code tab label belong to a session with this title? The extension labels a tab with the
+ * session title cut to 24 characters plus "…", pads duplicates with trailing spaces, and shows
+ * "Claude Code" until a title exists. Same matching rule as the extension's own.
+ */
+export function tabMatchesTitle(label: string, title: string | undefined): boolean {
+  const l = label.trim();
+  const t = title?.trim();
+  if (l === 'Claude Code') return !t;
+  if (!t || !l) return false;
+  if (l.endsWith('…')) {
+    const prefix = l.slice(0, -1);
+    return prefix !== '' && t.startsWith(prefix);
+  }
+  return l === t;
+}

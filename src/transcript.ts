@@ -167,6 +167,10 @@ export class SessionTracker {
   private watchedShell = new Map<string, { test?: string; git?: ('commit' | 'push')[]; message?: string }>();
   permissionMode = '';
   title?: string;
+  /** A rename by the user: wins over the generated title. */
+  private customTitle?: string;
+  /** Where the session runs: 'cli' (a terminal), 'claude-vscode' (the extension's chat tabs), … */
+  entrypoint = '';
 
   hooksSeen = false;
   private hookAttention?: 'permission' | 'question';
@@ -214,9 +218,13 @@ export class SessionTracker {
     if (!o || typeof o !== 'object') return;
     if (o.isSidechain && !this.sidechain) return;
     this.recordTs = Date.parse(o.timestamp ?? '');
+    if (typeof o.entrypoint === 'string' && o.entrypoint) this.entrypoint = o.entrypoint;
     switch (o.type) {
       case 'ai-title':
-        if (typeof o.aiTitle === 'string') this.title = o.aiTitle;
+        if (typeof o.aiTitle === 'string') this.title = this.customTitle ?? o.aiTitle;
+        return;
+      case 'custom-title':
+        if (typeof o.customTitle === 'string' && o.customTitle.trim()) this.title = this.customTitle = o.customTitle;
         return;
       case 'permission-mode':
         if (typeof o.permissionMode === 'string') this.permissionMode = o.permissionMode;

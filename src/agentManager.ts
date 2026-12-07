@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { agentLabel, isSafeAgentName, listAgentDefs } from './agents';
 import { HookEventReader } from './hooks';
 import { findProjectDirs, locateSessionFile, mtimeMs } from './paths';
-import { short } from './toolInfo';
+import { short, tabMatchesTitle } from './toolInfo';
 import { SessionTracker } from './transcript';
 import { AgentView, HookEvent } from './types';
 
@@ -16,6 +16,13 @@ const POLL_MS = 400;
 const ADOPT_TAIL_BYTES = 2 * 1024 * 1024;
 /** External sessions are picked up only if written to this recently. */
 const EXTERNAL_FRESH_MS = 2 * 60_000;
+/** A session that ended is not picked up again unless it is written to after this grace period. */
+const ENDED_GRACE_MS = 15_000;
+
+/** A Claude Code chat tab (the extension's editor panel; its view type may carry a prefix). */
+function isClaudeTab(tab: vscode.Tab): boolean {
+  return tab.input instanceof vscode.TabInputWebview && tab.input.viewType.endsWith('claudeVSCodePanel');
+}
 
 interface Agent {
   id: string;
@@ -85,6 +92,7 @@ export class AgentManager implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('pixelOffice')) this.refresh(true);
       }),
+      vscode.window.tabGroups.onDidChangeTabs((e) => this.onTabsChanged(e)),
     );
     this.timer = setInterval(() => this.refresh(), POLL_MS);
   }
@@ -166,6 +174,36 @@ export class AgentManager implements vscode.Disposable {
   // ---------------------------------------------------------------- polling
 
   private readonly dismissed = new Set<string>();
+  /** Sessions that ended (chat tab closed, SessionEnd hook): session id → when. */
+  private readonly ended = new Map<string, number>();
+
+  /** The session went away: its lead goes home, and discovery leaves it alone unless it comes back to life. */
+  private endSession(a: Agent): void {
+    this.agents.delete(a.id);
+    this.ended.set(a.sessionId, Date.now());
+  }
+
+  /**
+   * A Claude Code chat tab was closed: the session shown in it ended. Matched by tab label; when that
+   * is ambiguous (two sessions fit, or the title is still open in another tab) the idle timeout decides.
+   */
+  private onTabsChanged(e: vscode.TabChangeEvent): void {
+    const closed = e.closed.filter(isClaudeTab);
+    if (!closed.length) return;
+    const open = vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter(isClaudeTab).map((t) => t.label);
+    let changed = false;
+    for (const tab of closed) {
+      const fits = [...this.agents.values()].filter(
+        (a) => a.external && a.tracker.entrypoint !== 'cli' && tabMatchesTitle(tab.label, a.tracker.title),
+      );
+      if (fits.length !== 1) continue;
+      const [a] = fits;
+      if (open.some((label) => tabMatchesTitle(label, a.tracker.title))) continue; // moved, or shown twice
+      this.endSession(a);
+      changed = true;
+    }
+    if (changed) this.refresh(true);
+  }
 
   private refresh(force = false): void {
     const now = Date.now();
@@ -191,6 +229,14 @@ export class AgentManager implements vscode.Disposable {
   }
 
   private applyHook(ev: HookEvent): void {
+    if (ev.e === 'SessionEnd' && ev.s) {
+      // Exact for sessions started elsewhere (chat tabs, the sidebar, other terminals). A launched agent
+      // stays while its terminal is open: `claude` may be started again there, or /clear continues it.
+      const ext = [...this.agents.values()].find((a) => a.external && a.sessionId === ev.s);
+      if (ext) this.endSession(ext);
+      else if (![...this.agents.values()].some((a) => a.sessionId === ev.s)) this.ended.set(ev.s, Date.now());
+      return;
+    }
     let agent = ev.a ? this.agents.get(ev.a) : undefined;
     if (agent && ev.s && agent.sessionId !== ev.s && (ev.e === 'SessionStart' || ev.e === 'UserPromptSubmit')) {
       // /clear or a fresh `claude` in the same terminal: follow the new session.
@@ -240,6 +286,11 @@ export class AgentManager implements vscode.Disposable {
             continue;
           }
           if (now - st.mtimeMs > EXTERNAL_FRESH_MS) continue;
+          const endedAt = this.ended.get(sessionId);
+          if (endedAt !== undefined) {
+            if (st.mtimeMs < endedAt + ENDED_GRACE_MS) continue; // last writes on the way out
+            this.ended.delete(sessionId); // resumed: welcome back
+          }
 
           if (this.tryHandover(sessionId, folder.uri.fsPath, st)) {
             tracked.add(sessionId);

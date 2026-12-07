@@ -166,6 +166,24 @@ assert.deepStrictEqual(
   [['azure-devops', 2, 'wit_work_item_write'], ['chrome-devtools', 1, 'click']],
 );
 
+
+// Session origin and title, used to match a closed Claude Code chat tab to its session.
+write({ type: 'user', entrypoint: 'claude-vscode', message: { role: 'user', content: 'hi' } });
+write({ type: 'ai-title', aiTitle: 'Pixel Agents VS Code extension work' });
+view();
+assert.strictEqual(tr.entrypoint, 'claude-vscode');
+assert.strictEqual(tr.title, 'Pixel Agents VS Code extension work');
+write({ type: 'custom-title', customTitle: 'My rename' });
+write({ type: 'ai-title', aiTitle: 'Something newer' });
+view();
+assert.strictEqual(tr.title, 'My rename');
+const { tabMatchesTitle } = require('../out/toolInfo');
+assert.ok(tabMatchesTitle('Pixel Agents VS Code ext…', 'Pixel Agents VS Code extension work'));
+assert.ok(tabMatchesTitle('Short title  ', 'Short title'));
+assert.ok(!tabMatchesTitle('Short title', 'Short title, longer'));
+assert.ok(tabMatchesTitle('Claude Code', undefined));
+assert.ok(!tabMatchesTitle('Claude Code', 'Anything'));
+assert.ok(!tabMatchesTitle('…', 'Anything'));
 console.log('synthetic transcript: all assertions passed');
 
 // Partial line written in two chunks must be parsed once complete.

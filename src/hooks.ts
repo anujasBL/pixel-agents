@@ -19,6 +19,7 @@ const HOOK_EVENTS: { event: string; matcher?: string }[] = [
   { event: 'Notification' },
   { event: 'PermissionRequest', matcher: '*' },
   { event: 'SessionStart' },
+  { event: 'SessionEnd' },
 ];
 
 function settingsFile(): string {

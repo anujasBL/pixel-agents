@@ -17,6 +17,14 @@ needs your approval, and heads back to the lounge when it's done.
 - **Office and lounge.** Two rooms joined by a doorway. Busy agents (thinking, running tools, waiting
   for approval) work at their own desk. A few seconds after a turn ends, the agent walks to the lounge
   (sofas, armchairs, kitchen) and waits there for your next prompt. Newly launched agents start in the lounge.
+- **Going home.** When a session ends, its lead waves goodbye ("👋 going home") and walks out of the green exit in
+  the office's left wall. Unshipped commits still land in the outbox. Its desk is freed and forgotten:
+  a new session gets a fresh seat. A session ends when:
+  - its Pixel Office terminal is closed;
+  - its Claude Code chat tab is closed (matched by the tab's title; if two open sessions share a title,
+    the idle timeout decides);
+  - Claude Code reports `SessionEnd` (needs **Precise status** hooks; also covers the sidebar and other terminals);
+  - otherwise, after `externalIdleMinutes` without activity.
 - **Subagents** spawned via the `Agent` tool appear as helpers at nearby desks and leave when done.
   They are named after their agent type (`.claude/agents`), e.g. `acme-azure-devops-agent` →
   "azure devops agent": a first segment shared by 3+ of your agents (a team prefix) is dropped.
@@ -87,6 +95,10 @@ needs your approval, and heads back to the lounge when it's done.
   - **Cubicles**: desks with partition walls trimmed in the department colour, 3 per department.
 
   The choice is saved in `pixelOffice.layout`; each layout remembers its own seats.
+- **Orientation.** The switch next to **Layout** (or *Pixel Office: Change Office Orientation*) arranges the
+  two rooms: **Wide** (office and lounge side by side) or **Stacked** (office on top, lounge underneath),
+  which suits a tall pane beside the Claude Code chat. **Auto** (default, marked "A") picks whichever shows
+  the office bigger for the pane's shape, and changes as you resize. Saved in `pixelOffice.orientation`.
 - **Custom agents.** The launcher lists the agents in the folder's `.claude/agents` and your
   `~/.claude/agents`. Pick one to start `claude --agent <name>`; the character is named after it.
   A session started without `--agent` (a plain chat, or one from the Claude Code extension) is
@@ -141,10 +153,11 @@ a tool call with no result for `pixelOffice.permissionTimeoutSeconds` (default 7
 
 For exact status, click **Precise status** in the toolbar (or run **Pixel Office: Install Claude Code Hooks**).
 This copies a small Node script to `~/.pixel-office/hook.js` and registers it in `~/.claude/settings.json`
-for `UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest` and `SessionStart`. A backup of
+for `UserPromptSubmit`, `Stop`, `Notification`, `PermissionRequest`, `SessionStart` and `SessionEnd`. A backup of
 your settings is saved as `settings.json.pixel-office-backup`. The script only appends a status line to
 `~/.pixel-office/events.jsonl` and always exits 0, so it never blocks or changes what Claude does.
-Hooks also let an agent follow its terminal across `/clear`. Remove them with
+Hooks also let an agent follow its terminal across `/clear`, and send a lead home the moment its session ends.
+If you installed hooks before 0.11, click **Precise status** again to add `SessionEnd`. Remove them with
 **Pixel Office: Remove Claude Code Hooks**. Hooks need `node` on your PATH.
 
 ## Settings
@@ -153,6 +166,7 @@ Hooks also let an agent follow its terminal across `/clear`. Remove them with
 |---|---|---|
 | `pixelOffice.officeName` | | Name on the wall sign and panel title; empty = workspace name |
 | `pixelOffice.layout` | `teamTables` | Office furniture: `teamTables`, `bullpen`, `desks` or `cubicles` (also the Layout button) |
+| `pixelOffice.orientation` | `auto` | Rooms side by side (`wide`), office above lounge (`stacked`), or `auto` by pane shape |
 | `pixelOffice.agentRoster` | `all` | Custom agents waiting in the lounge: `all`, `project` (only .claude/agents) or `off` |
 | `pixelOffice.departments` | `true` | Group the desk columns into departments worked out from your agents |
 | `pixelOffice.departmentOverrides` | `{}` | Put agents in departments yourself, e.g. `{ "code-reviewer": "QA" }` |

@@ -94,5 +94,7 @@ export interface HookEvent {
   m?: string;
   tool?: string;
   src?: string;
+  /** SessionEnd reason: clear, logout, prompt_input_exit, other… */
+  r?: string;
   a?: string;
 }

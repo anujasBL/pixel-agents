@@ -25,6 +25,7 @@ process.stdin.on('end', () => {
       m: typeof i.message === 'string' ? i.message.slice(0, 200) : undefined,
       tool: i.tool_name,
       src: i.source,
+      r: i.reason,
       a: process.env.PIXEL_OFFICE_AGENT_ID || undefined,
     };
     const dir = path.join(os.homedir(), '.pixel-office');
