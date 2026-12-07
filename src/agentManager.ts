@@ -1,0 +1,385 @@
+import { randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { agentLabel, isSafeAgentName, listAgentDefs } from './agents';
+import { HookEventReader } from './hooks';
+import { findProjectDirs, locateSessionFile, mtimeMs } from './paths';
+import { short } from './toolInfo';
+import { SessionTracker } from './transcript';
+import { AgentView, HookEvent } from './types';
+
+export const PALETTE_COUNT = 8;
+const STATE_KEY = 'pixelOffice.agents';
+const POLL_MS = 400;
+/** When adopting an existing transcript, only its tail is needed to know the current state. */
+const ADOPT_TAIL_BYTES = 2 * 1024 * 1024;
+/** External sessions are picked up only if written to this recently. */
+const EXTERNAL_FRESH_MS = 2 * 60_000;
+
+interface Agent {
+  id: string;
+  name: string;
+  agentType?: string;
+  palette: number;
+  cwd: string;
+  sessionId: string;
+  external: boolean;
+  terminal?: vscode.Terminal;
+  createdAt: number;
+  tracker: SessionTracker;
+}
+
+interface SavedAgent {
+  id: string;
+  name: string;
+  agentType?: string;
+  palette: number;
+  cwd: string;
+  sessionId: string;
+  terminalName: string;
+  createdAt: number;
+}
+
+export interface LaunchOptions {
+  name: string;
+  palette: number;
+  folder: string;
+  /** A custom agent from .claude/agents, passed as --agent. */
+  agent?: string;
+}
+
+function hash(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+function cfg() {
+  return vscode.workspace.getConfiguration('pixelOffice');
+}
+
+export class AgentManager implements vscode.Disposable {
+  private agents = new Map<string, Agent>();
+  private readonly hookReader = new HookEventReader();
+  private readonly changeEmitter = new vscode.EventEmitter<AgentView[]>();
+  readonly onDidChange = this.changeEmitter.event;
+  private readonly disposables: vscode.Disposable[] = [];
+  private timer: NodeJS.Timeout;
+  private lastJson = '';
+  private views: AgentView[] = [];
+  private tick = 0;
+
+  constructor(private readonly context: vscode.ExtensionContext) {
+    this.restore();
+    this.disposables.push(
+      vscode.window.onDidCloseTerminal((t) => {
+        for (const a of this.agents.values()) {
+          if (a.terminal === t) {
+            this.agents.delete(a.id);
+            this.save();
+          }
+        }
+        this.refresh(true);
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('pixelOffice')) this.refresh(true);
+      }),
+    );
+    this.timer = setInterval(() => this.refresh(), POLL_MS);
+  }
+
+  dispose(): void {
+    clearInterval(this.timer);
+    this.disposables.forEach((d) => d.dispose());
+    this.changeEmitter.dispose();
+  }
+
+  get current(): AgentView[] {
+    return this.views;
+  }
+
+  // ---------------------------------------------------------------- launch / control
+
+  launch(opts: LaunchOptions): void {
+    const id = randomUUID();
+    const sessionId = randomUUID();
+    const name = (opts.name || 'Agent').trim().slice(0, 24) || 'Agent';
+    const terminalName = this.uniqueTerminalName(`Pixel · ${name}`);
+    const terminal = vscode.window.createTerminal({
+      name: terminalName,
+      cwd: opts.folder,
+      env: { PIXEL_OFFICE_AGENT_ID: id },
+      iconPath: new vscode.ThemeIcon('hubot'),
+    });
+    const cmd = String(cfg().get('claudeCommand') || 'claude').trim();
+    const args = String(cfg().get('claudeArgs') || '').trim();
+    terminal.show();
+    const agentType = opts.agent && isSafeAgentName(opts.agent) ? opts.agent : undefined;
+    terminal.sendText(`${cmd} --session-id ${sessionId}${agentType ? ' --agent ' + agentType : ''}${args ? ' ' + args : ''}`);
+
+    const palette = ((opts.palette % PALETTE_COUNT) + PALETTE_COUNT) % PALETTE_COUNT;
+    this.agents.set(id, {
+      id,
+      name,
+      ...(agentType ? { agentType } : {}),
+      palette,
+      cwd: opts.folder,
+      sessionId,
+      external: false,
+      terminal,
+      createdAt: Date.now(),
+      tracker: this.makeTracker(sessionId, opts.folder, 'start'),
+    });
+    this.save();
+    this.refresh(true);
+  }
+
+  focus(id: string): void {
+    const a = this.agents.get(id);
+    if (a?.terminal) {
+      a.terminal.show(false);
+    } else if (a) {
+      vscode.window.showInformationMessage(
+        `"${this.displayName(a)}" was started outside Pixel Office, so there is no terminal to open.`,
+      );
+    }
+  }
+
+  async close(id: string): Promise<void> {
+    const a = this.agents.get(id);
+    if (!a) return;
+    if (!a.terminal) {
+      this.agents.delete(id);
+      this.dismissed.add(a.sessionId);
+      this.refresh(true);
+      return;
+    }
+    const pick = await vscode.window.showWarningMessage(
+      `Close ${a.name}? This closes its terminal and ends the Claude session.`,
+      { modal: true },
+      'Close',
+    );
+    if (pick === 'Close') a.terminal.dispose();
+  }
+
+  // ---------------------------------------------------------------- polling
+
+  private readonly dismissed = new Set<string>();
+
+  private refresh(force = false): void {
+    const now = Date.now();
+    this.tick++;
+
+    for (const a of this.agents.values()) a.tracker.poll(now);
+    for (const ev of this.hookReader.poll()) this.applyHook(ev);
+    if (force || this.tick % 3 === 0) {
+      for (const a of this.agents.values()) a.tracker.pollSubagents(now);
+    }
+    if (force || this.tick % 6 === 0) this.discover(now);
+
+    this.views = this.buildViews(now);
+    const json = JSON.stringify(this.views);
+    if (force || json !== this.lastJson) {
+      this.lastJson = json;
+      this.changeEmitter.fire(this.views);
+    }
+  }
+
+  private makeTracker(sessionId: string, cwd: string, startAt: 'start' | number): SessionTracker {
+    return new SessionTracker(sessionId, () => locateSessionFile(sessionId, cwd), startAt);
+  }
+
+  private applyHook(ev: HookEvent): void {
+    let agent = ev.a ? this.agents.get(ev.a) : undefined;
+    if (agent && ev.s && agent.sessionId !== ev.s && (ev.e === 'SessionStart' || ev.e === 'UserPromptSubmit')) {
+      // /clear or a fresh `claude` in the same terminal: follow the new session.
+      this.reassign(agent, ev.s);
+    }
+    if (!agent && ev.s) agent = [...this.agents.values()].find((a) => a.sessionId === ev.s);
+    if (agent && agent.sessionId === ev.s) agent.tracker.applyHook(ev);
+  }
+
+  private reassign(agent: Agent, sessionId: string): void {
+    for (const other of [...this.agents.values()]) {
+      if (other !== agent && other.sessionId === sessionId) this.agents.delete(other.id);
+    }
+    agent.sessionId = sessionId;
+    agent.tracker = this.makeTracker(sessionId, agent.cwd, 'start');
+    this.save();
+  }
+
+  /** Pick up sessions started elsewhere, and new sessions that replaced a launched one (/clear). */
+  private discover(now: number): void {
+    const showExternal = cfg().get<boolean>('showExternalSessions', true);
+    const idleMs = Math.max(1, cfg().get<number>('externalIdleMinutes', 15)) * 60_000;
+
+    for (const a of [...this.agents.values()]) {
+      if (!a.external) continue;
+      if (!showExternal || now - mtimeMs(a.tracker.file) > idleMs) this.agents.delete(a.id);
+    }
+
+    const tracked = new Set([...this.agents.values()].map((a) => a.sessionId));
+    for (const folder of vscode.workspace.workspaceFolders ?? []) {
+      for (const dir of findProjectDirs(folder.uri.fsPath)) {
+        let names: string[];
+        try {
+          names = fs.readdirSync(dir);
+        } catch {
+          continue;
+        }
+        for (const n of names) {
+          if (!n.endsWith('.jsonl')) continue;
+          const sessionId = n.slice(0, -'.jsonl'.length);
+          if (tracked.has(sessionId) || this.dismissed.has(sessionId)) continue;
+          const file = path.join(dir, n);
+          let st: fs.Stats;
+          try {
+            st = fs.statSync(file);
+          } catch {
+            continue;
+          }
+          if (now - st.mtimeMs > EXTERNAL_FRESH_MS) continue;
+
+          if (this.tryHandover(sessionId, folder.uri.fsPath, st)) {
+            tracked.add(sessionId);
+            continue;
+          }
+          if (!showExternal) continue;
+          this.agents.set('ext-' + sessionId, {
+            id: 'ext-' + sessionId,
+            name: 'Session ' + sessionId.slice(0, 4),
+            palette: hash(sessionId) % PALETTE_COUNT,
+            cwd: folder.uri.fsPath,
+            sessionId,
+            external: true,
+            createdAt: st.birthtimeMs || now,
+            tracker: new SessionTracker(sessionId, () => file, ADOPT_TAIL_BYTES),
+          });
+          tracked.add(sessionId);
+        }
+      }
+    }
+  }
+
+  /**
+   * Without hooks there is no direct link between a terminal and a new session id. When a brand-new
+   * transcript appears while one of our terminals is focused (the user typed /clear there), hand it over.
+   */
+  private tryHandover(sessionId: string, cwd: string, st: fs.Stats): boolean {
+    const active = vscode.window.activeTerminal;
+    if (!active) return false;
+    const agent = [...this.agents.values()].find((a) => a.terminal === active);
+    if (!agent || agent.tracker.hooksSeen) return false;
+    if (path.resolve(agent.cwd).toLowerCase() !== path.resolve(cwd).toLowerCase()) return false;
+    const created = st.birthtimeMs || st.mtimeMs;
+    if (created < agent.createdAt) return false;
+    if (agent.tracker.found && created < mtimeMs(agent.tracker.file)) return false;
+    this.reassign(agent, sessionId);
+    return true;
+  }
+
+  // ---------------------------------------------------------------- views
+
+  private displayName(a: Agent): string {
+    if (a.external && a.tracker.title) return short(a.tracker.title, 28) ?? a.name;
+    return a.name;
+  }
+
+  private buildViews(now: number): AgentView[] {
+    const delay = Math.max(0, cfg().get<number>('permissionTimeoutSeconds', 7)) * 1000;
+    const configured = cfg().get<number>('contextWindow', 0);
+    return [...this.agents.values()]
+      .sort((x, y) => x.createdAt - y.createdAt)
+      .map((a) => {
+        const t = a.tracker;
+        const contextMax =
+          configured > 0
+            ? configured
+            : /\[1m\]/i.test(t.requestedModel) || t.contextUsed > 200_000
+              ? 1_000_000
+              : 200_000;
+        const known = listAgentDefs(a.cwd).map((d) => d.name);
+        return {
+          id: a.id,
+          name: this.displayName(a),
+          ...(a.agentType ? { agentType: a.agentType } : {}),
+          palette: a.palette,
+          external: a.external,
+          hasTerminal: !!a.terminal,
+          folder: path.basename(a.cwd),
+          contextUsed: t.contextUsed,
+          contextMax,
+          hadTurn: t.hadTurn,
+          hooks: t.hooksSeen,
+          subagents: t.subagentViews(now).map((s) => (s.agentType ? { ...s, name: agentLabel(s.agentType, known) } : s)),
+          skills: [...t.skills.values()].sort((x, y) => y.last - x.last),
+          rules: [...t.rules.values()].sort((x, y) => y.last - x.last).slice(0, 40),
+          events: t.events,
+          mcp: [...t.mcp.values()].sort((x, y) => y.last - x.last),
+          ...t.activityView(now, delay),
+        };
+      });
+  }
+
+  // ---------------------------------------------------------------- persistence
+
+  private uniqueTerminalName(want: string): string {
+    const taken = new Set(vscode.window.terminals.map((t) => t.name));
+    if (!taken.has(want)) return want;
+    for (let i = 2; ; i++) if (!taken.has(`${want} ${i}`)) return `${want} ${i}`;
+  }
+
+  private save(): void {
+    const saved: SavedAgent[] = [...this.agents.values()]
+      .filter((a) => a.terminal)
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        ...(a.agentType ? { agentType: a.agentType } : {}),
+        palette: a.palette,
+        cwd: a.cwd,
+        sessionId: a.sessionId,
+        terminalName: a.terminal!.name,
+        createdAt: a.createdAt,
+      }));
+    void this.context.workspaceState.update(STATE_KEY, [...saved, ...this.pendingRestore]);
+  }
+
+  private pendingRestore: SavedAgent[] = [];
+
+  /** Re-attach to agents whose terminals survived a window reload (they may reappear a bit later). */
+  private restore(): void {
+    this.pendingRestore = this.context.workspaceState.get<SavedAgent[]>(STATE_KEY, []);
+    for (const t of vscode.window.terminals) this.adoptRestoredTerminal(t);
+    this.disposables.push(
+      vscode.window.onDidOpenTerminal((t) => {
+        if (this.adoptRestoredTerminal(t)) this.refresh(true);
+      }),
+    );
+    // Forget entries whose terminals never came back.
+    setTimeout(() => {
+      this.pendingRestore = [];
+      this.save();
+    }, 15_000);
+  }
+
+  private adoptRestoredTerminal(terminal: vscode.Terminal): boolean {
+    const i = this.pendingRestore.findIndex((s) => s.terminalName === terminal.name);
+    if (i < 0) return false;
+    const [s] = this.pendingRestore.splice(i, 1);
+    this.agents.set(s.id, {
+      id: s.id,
+      name: s.name,
+      ...(s.agentType ? { agentType: s.agentType } : {}),
+      palette: s.palette,
+      cwd: s.cwd,
+      sessionId: s.sessionId,
+      createdAt: s.createdAt,
+      external: false,
+      terminal,
+      tracker: this.makeTracker(s.sessionId, s.cwd, ADOPT_TAIL_BYTES),
+    });
+    return true;
+  }
+}
