@@ -13,7 +13,11 @@
   const T = 16;
   const COLS = 45; // office 0..21, partition 22, lounge 23..44: both rooms 22 columns wide
   const DESK_ROWS = 3; // desks per department column
-  const ROWS = 4 + 3 * DESK_ROWS; // wall (3) + a seat/desk/aisle triple per desk row + a bottom aisle
+  /** Leads table: session leads sit together at a long table below the department desks. */
+  const LEAD_TABLE = document.body.dataset.leadTable !== 'off';
+  const LEAD_ROWS = LEAD_TABLE ? 3 : 0; // seats, table, aisle in front
+  // wall (3) + a seat/desk/aisle triple per desk row + the leads table + a bottom aisle
+  const ROWS = 4 + 3 * DESK_ROWS + LEAD_ROWS;
   const WORLD_W = COLS * T;
   const WORLD_H = ROWS * T;
   const WALL_H = 3 * T;
@@ -105,6 +109,39 @@
         }
       }
     }
+  }
+
+  /**
+   * The leads table: one long table, leads seated behind it facing you, every other tile. Seats fill from
+   * the middle out. They come after the department seats, so remembered seat numbers stay valid.
+   */
+  const LEAD = LEAD_TABLE
+    ? { seatRow: 3 + 3 * DESK_ROWS, tableRow: 4 + 3 * DESK_ROWS, x: 2 * T, w: 17 * T, cols: [9, 11, 7, 13, 5, 15, 3, 17] }
+    : null;
+  const LEAD_SEATS = [];
+  if (LEAD) {
+    LEAD.top = LEAD.tableRow * T - 6;
+    LEAD.cols.forEach((c, rank) => {
+      const x = c * T + 8;
+      const st = {
+        index: STATIONS.length,
+        col: -1, // no department column
+        rank,
+        lead: true,
+        face: 'down',
+        side: 0,
+        approach: [c, LEAD.seatRow],
+        seat: { x, y: LEAD.top + 8 },
+        clipY: LEAD.top + 2,
+        helperSpot: [c + 1, LEAD.seatRow],
+        // name tags: on the table top, every other one below the table (the plate on its front stays clear)
+        label: { x, y: ((c - 3) / 2) % 2 === 1 ? LEAD.top + 23 : LEAD.top + 6, anchor: 'lead' },
+        hit: { x0: x - 8, x1: x + 8, y0: LEAD.top - 18, y1: LEAD.top + 8 },
+        blocks: [],
+      };
+      STATIONS.push(st);
+      LEAD_SEATS.push(st);
+    });
   }
 
   // Lounge furniture (world px). Sofas sit around a coffee table, a kitchen runs along the bottom.
@@ -200,6 +237,7 @@
   for (let y = 3; y < ROWS; y++) if (!DOORWAY_ROWS.includes(y)) block(PART_X, y);
   for (const st of STATIONS) for (const [x, y] of st.blocks) block(x, y);
   for (const p of PODS) for (const [x, y] of p.blocks) block(x, y);
+  if (LEAD) for (let x = LEAD.x / T; x < (LEAD.x + LEAD.w) / T; x++) block(x, LEAD.tableRow);
   for (const p of PLANTS) block(p.tile[0], p.tile[1]);
   for (const [x, y] of RACK.tiles) block(x, y);
   for (const r of Object.values(RESOURCES)) if (r.tile) block(r.tile[0], r.tile[1]);
@@ -286,6 +324,20 @@
       const off = (row * 37) % 48;
       for (let x = off; x < officeW; x += 48) R(x, y, 1, 3, '#b0815a');
     }
+    // leads table rug: deep red with a gold border, under the seats, table and the aisle in front
+    if (LEAD) {
+      const rx = LEAD.x - 10;
+      const ry = LEAD.seatRow * T - 4;
+      const rw = LEAD.w + 20;
+      const rh = 3 * T + 2;
+      R(rx, ry, rw, rh, '#c9a44c');
+      R(rx + 1, ry + 1, rw - 2, rh - 2, '#6e2f3d');
+      R(rx + 3, ry + 3, rw - 6, rh - 6, '#7d3a4a');
+      for (let x = rx + 6; x < rx + rw - 6; x += 6) {
+        R(x, ry + 3, 2, 1, '#9a5263');
+        R(x, ry + rh - 4, 2, 1, '#9a5263');
+      }
+    }
     // lounge: blue carpet wall to wall, kitchen corner included
     R(loungeX, WALL_H, WORLD_W - loungeX, WORLD_H - WALL_H, '#4f6594');
     for (let y = WALL_H; y < WORLD_H; y += 4) {
@@ -371,7 +423,18 @@
   let pan = { x: 0, y: 0 };
 
   let folders = [];
-  let soundOn = true;
+  /** Switches in the settings menu; each is the VS Code setting pixelOffice.<key>, sent with 'init'. */
+  const features = {
+    muted: false,
+    sound: true,
+    actionTones: true,
+    music: false,
+    speechBubbles: true,
+    leadTable: LEAD_TABLE,
+    dayNight: true,
+    effects: true,
+    showExternalSessions: true,
+  };
   let agents = [];
   let roster = []; // custom agents from .claude/agents: [{ name, label, description, scope, folder, dept }]
   let departments = []; // [{ id, name, color, members }], one per desk column, left to right
@@ -441,6 +504,9 @@
       this.lastStatus = null;
       this.flash = null;
       this.flashQueue = [];
+      this.speech = null; // { text, kind, start, until }: a speech bubble beside the head
+      this.speechQueue = []; // { text, kind, at }
+      this.testKey = undefined;
       this.pendingRules = []; // rule / skill names to fetch from the resource corner
       this.pendingSkills = [];
       this.errand = null; // { kind, res, items, phase: 'go' | 'use' | 'back', start, until, tile, face }
@@ -562,12 +628,13 @@
     return null;
   }
 
+  /** A free work seat (never one at the leads table), the preferred one if free, else nearest / first in fill order. */
   function freeDesk(preferred, near) {
-    if (preferred != null && preferred < STATIONS.length && deskOwner[preferred] == null) return preferred;
+    if (preferred != null && preferred < STATIONS.length && !STATIONS[preferred].lead && deskOwner[preferred] == null) return preferred;
     let best = null;
     let bestD = Infinity;
     for (let i = 0; i < STATIONS.length; i++) {
-      if (deskOwner[i] != null) continue;
+      if (deskOwner[i] != null || STATIONS[i].lead) continue;
       const a = STATIONS[i];
       let d = a.rank * DESK_COLS + a.col; // no anchor: fill row by row across the office
       if (near != null) {
@@ -612,13 +679,21 @@
     return freeDesk(null, seats[Math.floor(seats.length / 2)].index); // full: as close to the department as possible
   }
 
-  /** Session leads keep their seat; new ones take an open column, then the last seats, leaving the first for departments. */
+  /**
+   * Session leads sit at the leads table (their old seat there if free). Without one, or when it is full,
+   * they keep their seat or take an open column, then the last seats, leaving the first for departments.
+   */
   function leadDesk(preferred) {
+    if (LEAD_SEATS.length) {
+      if (preferred != null && STATIONS[preferred] && STATIONS[preferred].lead && deskOwner[preferred] == null) return preferred;
+      const free = LEAD_SEATS.find((s) => deskOwner[s.index] == null);
+      if (free) return free.index;
+    }
     if (!departments.length) return freeDesk(preferred, null);
-    if (preferred != null && preferred < STATIONS.length && deskOwner[preferred] == null) return preferred;
+    if (preferred != null && preferred < STATIONS.length && !STATIONS[preferred].lead && deskOwner[preferred] == null) return preferred;
     let i;
     for (const c of openColumns()) if ((i = freeIn(c)) != null) return i;
-    const last = STATIONS.slice().sort((a, b) => b.rank - a.rank || b.col - a.col).find((s) => deskOwner[s.index] == null);
+    const last = STATIONS.filter((s) => !s.lead).sort((a, b) => b.rank - a.rank || b.col - a.col).find((s) => deskOwner[s.index] == null);
     return last ? last.index : null;
   }
 
@@ -712,7 +787,10 @@
       if ((status === 'idle' || status === 'starting') && BUSY.has(actor.lastStatus)) {
         actor.waveUntil = t + 1600;
         actor.doneUntil = t + DONE_BUBBLE_MS;
+        if (isLead(actor)) say(actor, pickLine(DONE_LINES, actor), 'done');
       }
+      if (isLead(actor) && status === 'permission') say(actor, 'I need your approval!', 'alert');
+      if (isLead(actor) && status === 'question') say(actor, 'I have a question for you', 'alert');
       if (!BUSY.has(status)) actor.idleSince = t;
       actor.lastStatus = status;
       actor.statusSince = t;
@@ -928,7 +1006,9 @@
     actor.carry = null;
     actor.readUntil = 0;
     actor.flashQueue.length = 0;
-    actor.flash = { kind: 'bye', name: 'going home', until: t + 2600 };
+    if (features.speechBubbles) say(actor, 'Bye! Going home 👋', 'bye');
+    else actor.flash = { kind: 'bye', name: 'going home', until: t + 2600 };
+    tone('bye');
     actor.waveUntil = t + 1800;
     actor.exitAt = t + 1800;
     forgetDesk(actor.id);
@@ -953,7 +1033,7 @@
 
   /** A paper plane from one agent to another: a call for help, or a report back. */
   function sendPlane(from, to, report) {
-    if (!from || !to || firstSync) return;
+    if (!from || !to || firstSync || !features.effects) return;
     planes.push({ from: { x: from.x, y: from.y - 18 }, to, start: now(), report });
   }
 
@@ -978,6 +1058,7 @@
       if (e.kind === 'compact' && count('archive') < 1) actor.chores.push({ kind: 'archive', name: e.name });
       if (e.kind === 'commit' && count('ship') < 4) actor.chores.push({ kind: 'ship', name: e.name });
       if (e.kind === 'push') pushes.push({ who: view.name, at: now() });
+      if (e.kind === 'commit' || e.kind === 'push' || e.kind === 'compact') tone(e.kind);
     }
     for (const e of evs) actor.lastEventAt = Math.max(actor.lastEventAt, e.at);
     if (actor.flashQueue.length > 4) actor.flashQueue.splice(0, actor.flashQueue.length - 4);
@@ -1024,7 +1105,10 @@
 
     for (const [id, actor] of actors) {
       if (!wanted.has(id) && !actor.leaving) {
-        if (actor.parentId) sendPlane(actor, actors.get(actor.parentId), true); // a helper hands in its work
+        if (actor.parentId) {
+          sendPlane(actor, actors.get(actor.parentId), true); // a helper hands in its work
+          reportBack(actor, actors.get(actor.parentId));
+        }
         actor.leaving = true;
         if (isLead(actor)) {
           sendHome(actor);
@@ -1068,6 +1152,11 @@
         actors.set(id, actor);
         if (parent && desk != null && w.isSub) sendPlane(parent, STATIONS[desk].seat, false);
         else if (parent && w.isRoster) sendPlane(parent, actor, false);
+        if (parent && w.isSub) callOver(parent, actor, w.view);
+        if (!w.isSub && !w.isRoster && !firstSync) {
+          say(actor, 'Hi! Ready when you are', 'reply', 600);
+          tone('arrive');
+        }
         if (firstSync || (w.isRoster && now() - bootAt < 4000)) {
           // Reload: put everyone where they belong without a parade.
           if (actor.wantsDesk && actor.desk != null) actor.placeAtDesk();
@@ -1086,11 +1175,18 @@
       const was = actor.parentId;
       const next = w.parentId || null;
       if (w.isRoster && was !== next) {
-        if (was) sendPlane(actor, actors.get(was), true);
-        if (next) sendPlane(actors.get(next), actor, false);
+        if (was) {
+          sendPlane(actor, actors.get(was), true);
+          reportBack(actor, actors.get(was));
+        }
+        if (next) {
+          sendPlane(actors.get(next), actor, false);
+          callOver(actors.get(next), actor, w.view);
+        }
       }
       actor.parentId = next;
       actor.parentName = w.parentName;
+      if (!w.isSub && !w.isRoster) noteTests(actor, w.view);
       if (!w.isSub) {
         queueEvents(actor, w.view);
         noteWork(actor, w.view);
@@ -1701,6 +1797,109 @@
     }
   }
 
+  /**
+   * The leads table: chairs and seated leads behind it, the long table with a gold trim, a laptop per
+   * seat (model logo, skill stickers, status light, test lamp), printouts, MCP lights and rule books.
+   */
+  function drawLeadTable(t) {
+    const seats = LEAD_SEATS.map(seatState);
+    const x0 = LEAD.x - 4;
+    const w = LEAD.w + 8;
+    const y = LEAD.top;
+
+    for (const s of seats) {
+      if (s.seated && s.v && (s.v.status === 'permission' || s.v.status === 'question')) {
+        const a = 0.25 + 0.2 * Math.sin(t / 200);
+        wctx.fillStyle = s.v.status === 'permission' ? `rgba(255,196,64,${a})` : `rgba(120,200,255,${a})`;
+        wctx.fillRect(s.st.seat.x - 9, s.st.seat.y - 27, 18, 30);
+      }
+    }
+    for (const s of seats) sprite(S.chair(), s.st.seat.x - 8, s.st.seat.y - 15);
+    for (const s of seats) {
+      if (!s.seated) continue;
+      wctx.save();
+      wctx.beginPath();
+      wctx.rect(0, 0, WORLD_W, s.st.clipY);
+      wctx.clip();
+      sprite(S.character(s.seated.palette, poseFor(s.seated, t)), s.seated.x - 8, s.seated.y - 24, s.seated.alpha);
+      sprite(S.crown(), s.seated.x - 3, s.seated.y - 28, s.seated.alpha);
+      wctx.restore();
+    }
+
+    // the table: shadow, legs, wooden top, front panel with a gold trim and a centre plate
+    wctx.fillStyle = 'rgba(0,0,0,0.22)';
+    wctx.fillRect(x0 + 2, y + 22, w - 2, 2);
+    wctx.fillStyle = '#4f3019';
+    for (const lx of [x0 + 2, x0 + w - 5]) wctx.fillRect(lx, y + 19, 3, 4);
+    wctx.fillStyle = '#7a4f2c';
+    wctx.fillRect(x0, y + 2, w, 12);
+    wctx.fillStyle = '#9a6a3e';
+    wctx.fillRect(x0 + 1, y + 2, w - 2, 10);
+    wctx.fillStyle = '#b07c4a';
+    wctx.fillRect(x0 + 1, y + 2, w - 2, 1);
+    wctx.fillStyle = '#6e4526';
+    wctx.fillRect(x0 + 1, y + 13, w - 2, 7);
+    wctx.fillStyle = '#d4a94e';
+    wctx.fillRect(x0 + 1, y + 14, w - 2, 1);
+    const plate = { x: LEAD.x + LEAD.w / 2 - 22, y: y + 15, w: 44, h: 5 };
+    wctx.fillStyle = '#3a2a1a';
+    wctx.fillRect(plate.x - 1, plate.y - 1, plate.w + 2, plate.h + 1);
+    wctx.fillStyle = '#d4a94e';
+    wctx.fillRect(plate.x, plate.y, plate.w, plate.h - 1);
+    LEAD.plate = plate;
+
+    for (const s of seats) {
+      const lx = s.st.seat.x - 5;
+      const ly = y;
+      if (s.seated && onTerminal(s.v)) {
+        wctx.fillStyle = Math.floor(t / 400) % 2 ? 'rgba(93,240,138,0.45)' : 'rgba(93,240,138,0.3)';
+        wctx.fillRect(lx - 2, ly - 2, 14, 7);
+      }
+      sprite(S.laptopBack(), lx, ly);
+      const model = s.owner && s.v ? modelInfo(s.v.model) : null;
+      if (model) {
+        wctx.fillStyle = model.color;
+        wctx.fillRect(lx + 3, ly + 1, 4, 2);
+      }
+      if (s.owner && s.v && s.v.skills) {
+        s.v.skills.slice(0, 3).forEach((k, i) => {
+          wctx.fillStyle = stickerColor(k.name);
+          wctx.fillRect(lx + 1 + i * 3, ly + 1, 2, 1);
+        });
+      }
+      wctx.fillStyle = statusLed(s.v, t);
+      wctx.fillRect(lx + 8, ly + 2, 1, 1);
+      drawTestLamp(lx + 3, ly - 3, s.owner ? s.v : null, t);
+      if (s.owner && t < s.owner.paperUntil) drawPrintout(s.st.seat.x + 7, y + 3);
+      const books = s.owner && s.v ? bookCount(s.v.rules) : 0;
+      if (books) sprite(S.bookStack(books), s.st.seat.x - 15, y + 5 - books * 3);
+      if (s.owner && s.v && s.v.mcp) {
+        s.v.mcp.slice(0, 4).forEach((m, i) => {
+          const col = serverColor(m.server);
+          const calling = s.v.status === 'tool' && s.v.server === m.server;
+          wctx.fillStyle = !calling || Math.floor(t / 110 + i) % 2 === 0 ? col : S.shade(col, -0.6);
+          wctx.fillRect(s.st.seat.x - 4 + i * 2, y + 9, 1, 1);
+        });
+      }
+    }
+    for (const s of seats) if (s.seated) drawSeatProps(s.seated, t, false, 0);
+  }
+
+  /** "★ LEADS" on the table's centre plate, crisp in screen space. */
+  function drawLeadPlate() {
+    const p = LEAD && LEAD.plate;
+    if (!p) return;
+    const a = screenOf(p.x + 1, p.y);
+    const b = screenOf(p.x + p.w - 1, p.y + p.h - 1);
+    const size = Math.max(5 * dpr, Math.floor((b.y - a.y) * 0.95));
+    if (size < 5 * dpr) return;
+    ctx.font = `800 ${size}px ${uiFont}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#3a2a1a';
+    ctx.fillText('★ LEADS', (a.x + b.x) / 2, (a.y + b.y) / 2 + size * 0.08);
+  }
+
   // ---- cubicles: fabric partition walls around each desk, trimmed in the department colour
 
   const CUBE = { fabric: '#8b93a7', fabricD: '#737b90', frame: '#5d6479', cap: '#c3c8d4' };
@@ -2192,7 +2391,7 @@
     const carrying = [...actors.values()].some((a) => !a.leaving && a.errand && a.errand.kind === 'ship' && a.errand.phase === 'go');
     if (carrying && t - pushes[0].at < 20_000) return; // wait for the parcel to land in the box
     const p = pushes.shift();
-    rockets.push({ start: t, trail: [] });
+    if (features.effects) rockets.push({ start: t, trail: [] }); // without effects the parcels still ship
     outbox.lastPush = { who: p.who, at: Date.now(), n: outbox.parcels.length };
     outbox.shipped += outbox.parcels.length;
     outbox.parcels = [];
@@ -2308,6 +2507,7 @@
 
   function hourNow() {
     if (hourOverride != null) return hourOverride;
+    if (!features.dayNight) return 13; // always early afternoon
     const d = new Date();
     return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
   }
@@ -2532,7 +2732,7 @@
 
   function drawDepartments() {
     const y0 = WALL_H + 3;
-    const y1 = WORLD_H - 5;
+    const y1 = LEAD ? LEAD.seatRow * T - 6 : WORLD_H - 5; // the leads table below belongs to no department
     for (const d of departments) {
       const col = deptColumn.get(d.id);
       const x0 = zoneX(col);
@@ -2624,8 +2824,9 @@
     drawTvScreen(t);
 
     const items = [];
-    if (DESKY) for (const st of STATIONS) items.push({ y: st.deskTopY + 22, draw: () => drawStation(st, t) });
-    else for (const pod of PODS) items.push({ y: pod.top + 34, draw: () => drawPod(pod, t) });
+    if (DESKY) for (const st of STATIONS) if (!st.lead) items.push({ y: st.deskTopY + 22, draw: () => drawStation(st, t) });
+    if (!DESKY) for (const pod of PODS) items.push({ y: pod.top + 34, draw: () => drawPod(pod, t) });
+    if (LEAD) items.push({ y: LEAD.top + 22, draw: () => drawLeadTable(t) });
     items.push({ y: SOFA_TOP.y + 22, draw: () => sprite(S.sofaDown(), SOFA_TOP.x, SOFA_TOP.y) });
     items.push({ y: SOFA_BOTTOM.y + 20, draw: () => sprite(S.sofaUp(), SOFA_BOTTOM.x, SOFA_BOTTOM.y) });
     items.push({ y: ARM_LEFT.y, draw: () => sprite(armchairRight, ARM_LEFT.x, ARM_LEFT.y) });
@@ -2846,7 +3047,15 @@
       const p = screenOf(wx, wy);
       const text = actor.isSub ? '↳ ' + actor.view.name : actor.view.name;
       const dept = actor.isRoster ? deptById(actor.dept) : null;
-      if (anchor !== 'center') {
+      if (anchor === 'lead') {
+        // Leads table: seats 2 tiles apart, so smaller tags, every other one a row lower.
+        const small = Math.max(8 * dpr, Math.round(fontPx * 0.85));
+        ctx.font = `600 ${small}px ${uiFont}`;
+        const attention = s === 'permission' || s === 'question';
+        const rect = pill('★ ' + trunc(text, 13), p.x, p.y, small, bg, fg, actor.alpha, attention ? null : '#f2c14e');
+        drawCup(actor.view, rect, 1, actor.alpha);
+        ctx.font = `600 ${fontPx}px ${uiFont}`;
+      } else if (anchor !== 'center') {
         // Team-table seat: two tags side by side, so smaller ones pushed outwards from the table's middle.
         const small = Math.max(8 * dpr, Math.round(fontPx * 0.85));
         ctx.font = `600 ${small}px ${uiFont}`;
@@ -3204,13 +3413,288 @@
     document.getElementById('empty').hidden = agents.length > 0;
   }
 
+  // ------------------------------------------------------------------ speech bubbles
+
+  const DONE_LINES = ["I'm done ✓", 'All done!', 'Done. Your turn!', 'Finished ✓'];
+  const SPEECH_BORDER = { call: '#f2c14e', reply: '#7fb2ff', report: '#7fb2ff', done: '#36b979', alert: '#f2a33c', fail: '#e5584f', bye: '#36b979' };
+
+  /** The same line for the same agent, but varied across agents and turns. */
+  function pickLine(lines, actor) {
+    let h = actor.statusSince | 0;
+    for (let i = 0; i < actor.id.length; i++) h = (h * 31 + actor.id.charCodeAt(i)) | 0;
+    return lines[Math.abs(h) % lines.length];
+  }
+
+  /** Queue a line for an agent to say in a speech bubble beside its head. */
+  function say(actor, text, kind, delay) {
+    if (!actor || !text || firstSync || !features.speechBubbles) return;
+    if (actor.speechQueue.length >= 3) actor.speechQueue.shift();
+    actor.speechQueue.push({ text, kind: kind || 'reply', at: now() + (delay || 0) });
+  }
+
+  /** A lead calls a teammate over: "Hey devops agent, I need you!", then "On it: <its task>". */
+  function callOver(lead, member, view) {
+    if (!lead || firstSync) return;
+    say(lead, `Hey ${view.name || 'there'}, I need you!`, 'call');
+    say(member, view.task ? 'On it: ' + view.task : 'On it!', 'reply', 1300);
+    tone('call');
+  }
+
+  /** A teammate is done and reports back; its lead says thanks. */
+  function reportBack(member, lead) {
+    if (firstSync) return;
+    say(member, 'Done! Here’s my report', 'report');
+    if (lead && !lead.leaving) say(lead, `Thanks, ${member.view ? member.view.name : 'team'}!`, 'reply', 1400);
+    tone('report');
+  }
+
+  /** A test run finished since the last update: say how it went. */
+  function noteTests(actor, v) {
+    const key = v.test ? v.test.state + ':' + v.test.at : '';
+    if (actor.testKey !== undefined && key !== actor.testKey && v.test) {
+      if (v.test.state === 'passed') {
+        say(actor, 'Tests pass ✓', 'done');
+        tone('pass');
+      } else if (v.test.state === 'failed') {
+        say(actor, 'Tests failed ✗ Fixing…', 'fail');
+        tone('fail');
+      }
+    }
+    actor.testKey = key;
+  }
+
+  function stepSpeech(actor, t) {
+    if (actor.speech && t > actor.speech.until) actor.speech = null;
+    const next = actor.speechQueue[0];
+    if (actor.speech || !next || t < next.at) return;
+    actor.speechQueue.shift();
+    const ms = Math.min(5200, 2200 + next.text.length * 45);
+    actor.speech = { text: next.text, kind: next.kind, start: t, until: t + ms };
+  }
+
+  /** Split into at most maxLines lines no wider than maxW (ctx font already set); the last one ellipsised. */
+  function wrapText(text, maxW, maxLines) {
+    const words = text.split(/\s+/);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const tryLine = line ? line + ' ' + word : word;
+      if (ctx.measureText(tryLine).width <= maxW || !line) line = tryLine;
+      else {
+        lines.push(line);
+        line = word;
+      }
+    }
+    if (line) lines.push(line);
+    if (lines.length > maxLines) {
+      lines.length = maxLines;
+      lines[maxLines - 1] += '…';
+    }
+    for (let i = 0; i < lines.length; i++) {
+      while (lines[i].length > 2 && ctx.measureText(lines[i]).width > maxW) lines[i] = lines[i].slice(0, -2) + '…';
+    }
+    return lines;
+  }
+
+  /** Speech bubbles beside the heads, with a tail to the mouth; flipped to the left near the right edge. */
+  function drawSpeech(t) {
+    if (!features.speechBubbles) return;
+    const fontPx = Math.round(Math.max(9, Math.min(12, (zoom * 3.2) / dpr)) * dpr);
+    ctx.font = `600 ${fontPx}px ${uiFont}`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const list = [...actors.values()].filter((a) => a.speech && a.alpha > 0.05).sort((a, b) => a.y - b.y || a.x - b.x);
+    const placed = [];
+    const hits = (r) => placed.some((q) => r.x < q.x + q.w + 2 * dpr && q.x < r.x + r.w + 2 * dpr && r.y < q.y + q.h + 2 * dpr && q.y < r.y + r.h + 2 * dpr);
+    for (const actor of list) {
+      const s = actor.speech;
+      const alpha = Math.max(0, Math.min(1, (t - s.start) / 160, (s.until - t) / 300)) * Math.min(1, actor.alpha + 0.2);
+      const lines = wrapText(s.text, 150 * dpr, 2);
+      const padX = 6 * dpr;
+      const lh = Math.round(fontPx * 1.25);
+      const w = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width))) + padX * 2;
+      const h = lines.length * lh + 6 * dpr;
+      const head = headTop(actor);
+      const mouth = screenOf(head.x, head.y + 8);
+      const gap = 7 * zoom;
+      // Right of the head unless it would leave the canvas; then the left; then stacked higher up
+      // until it clears the bubbles already drawn (neighbours at the leads table talk at once).
+      const sides = mouth.x + gap + w > canvas.width - 2 * dpr ? [true] : [false, true];
+      let left = 0;
+      let top = 0;
+      let flip = false;
+      search: for (let lift = 0; lift < 4; lift++) {
+        for (const f of sides) {
+          flip = f;
+          left = Math.max(2 * dpr, f ? mouth.x - gap - w : mouth.x + gap);
+          top = Math.max(2 * dpr, mouth.y - h - 3 * zoom - lift * (h + 3 * dpr));
+          if (!hits({ x: left, y: top, w, h })) break search;
+        }
+      }
+      placed.push({ x: left, y: top, w, h, lines, lh, padX, alpha, mouth, flip, border: SPEECH_BORDER[s.kind] || SPEECH_BORDER.reply });
+    }
+    // Tails first, then the bubbles over them, so a tail never crosses another bubble's text.
+    ctx.save();
+    ctx.lineWidth = 1.5 * dpr;
+    for (const b of placed) {
+      b.baseX = b.flip ? b.x + b.w - 11 * dpr : b.x + 4 * dpr;
+      ctx.globalAlpha = b.alpha;
+      ctx.beginPath();
+      ctx.moveTo(b.baseX, b.y + b.h - 1);
+      ctx.lineTo(b.baseX + 7 * dpr, b.y + b.h - 1);
+      ctx.lineTo(b.mouth.x + (b.flip ? -2 : 2) * zoom, b.mouth.y);
+      ctx.closePath();
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = b.border;
+      ctx.stroke();
+    }
+    for (const b of placed) {
+      ctx.globalAlpha = b.alpha;
+      roundRect(ctx, b.x, b.y, b.w, b.h, 5 * dpr);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = b.border;
+      ctx.stroke();
+      ctx.fillRect(b.baseX + 1.5 * dpr, b.y + b.h - 2.5 * dpr, 4 * dpr, 3 * dpr); // open the join to the tail
+      ctx.fillStyle = '#1d1530';
+      b.lines.forEach((l, i) => ctx.fillText(l, b.x + b.padX, b.y + 3 * dpr + b.lh * i + b.lh / 2));
+    }
+    ctx.restore();
+  }
+
   // ------------------------------------------------------------------ sound
 
   let audio = null;
-  function chime(kind) {
-    if (!soundOn) return;
+  function audioCtx() {
     try {
       audio = audio || new AudioContext();
+      if (audio.state === 'suspended') audio.resume().catch(() => {});
+      return audio;
+    } catch {
+      return null; // audio unavailable
+    }
+  }
+  // Webviews may start audio suspended until the user interacts.
+  document.addEventListener('pointerdown', () => {
+    if (audio && audio.state === 'suspended') audio.resume().catch(() => {});
+  });
+
+  /** One note: frequency (optionally gliding), start offset and length in seconds, wave type and volume. */
+  function note(ac, dest, f, at, len, type, gain, glideTo) {
+    const o = ac.createOscillator();
+    const g = ac.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f, at);
+    if (glideTo) o.frequency.exponentialRampToValueAtTime(glideTo, at + len);
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.exponentialRampToValueAtTime(gain, at + Math.min(0.02, len / 4));
+    g.gain.exponentialRampToValueAtTime(0.0001, at + len);
+    o.connect(g).connect(dest);
+    o.start(at);
+    o.stop(at + len + 0.02);
+  }
+
+  /** Short tones for things happening in the office: [frequency, start, length, wave, volume, glide to]. */
+  const TONES = {
+    call: [[660, 0, 0.16, 'sine', 0.05, 990], [990, 0.18, 0.12, 'sine', 0.045]],
+    report: [[880, 0, 0.09, 'triangle', 0.06], [660, 0.1, 0.16, 'triangle', 0.06]],
+    commit: [[330, 0, 0.07, 'triangle', 0.08], [495, 0.08, 0.16, 'triangle', 0.06]],
+    push: [[220, 0, 0.38, 'sawtooth', 0.018, 880], [1320, 0.36, 0.12, 'sine', 0.03]],
+    compact: [[587, 0, 0.26, 'triangle', 0.05, 392]],
+    pass: [[523, 0, 0.09, 'sine', 0.05], [659, 0.09, 0.09, 'sine', 0.05], [784, 0.18, 0.18, 'sine', 0.05]],
+    fail: [[392, 0, 0.14, 'square', 0.025], [311, 0.15, 0.24, 'square', 0.025]],
+    arrive: [[587, 0, 0.1, 'sine', 0.045], [784, 0.11, 0.16, 'sine', 0.045]],
+    bye: [[784, 0, 0.12, 'sine', 0.045], [587, 0.13, 0.22, 'sine', 0.045]],
+  };
+  const lastTone = {};
+  function tone(kind) {
+    if (firstSync || features.muted || !features.actionTones || !TONES[kind]) return;
+    const t = now();
+    if (t - (lastTone[kind] || 0) < 300) return; // a burst of events: one tone
+    lastTone[kind] = t;
+    const ac = audioCtx();
+    if (!ac) return;
+    const t0 = ac.currentTime + 0.01;
+    for (const [f, at, len, type, gain, glide] of TONES[kind]) note(ac, ac.destination, f, t0 + at, len, type, gain, glide);
+  }
+
+  /**
+   * Background music: a soft lo-fi loop made on the fly. Four chords (Cmaj7, Am7, Fmaj7, G7), a warm
+   * pad, a bass note on beats 1 and 3, and a sparse pentatonic melody. Very quiet, off by default.
+   */
+  const music = {
+    timer: null,
+    out: null,
+    nextAt: 0,
+    bar: 0,
+    CHORDS: [
+      [130.81, 164.81, 196.0, 246.94],
+      [110.0, 130.81, 164.81, 196.0],
+      [87.31, 110.0, 130.81, 164.81],
+      [98.0, 123.47, 146.83, 174.61],
+    ],
+    MELODY: [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5],
+    BAR: 2.4,
+    start() {
+      if (this.timer) return;
+      const ac = audioCtx();
+      if (!ac) return;
+      const filter = ac.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1800;
+      this.out = ac.createGain();
+      this.out.gain.setValueAtTime(0.0001, ac.currentTime);
+      this.out.gain.exponentialRampToValueAtTime(0.55, ac.currentTime + 2);
+      this.out.connect(filter).connect(ac.destination);
+      this.nextAt = ac.currentTime + 0.1;
+      this.timer = setInterval(() => this.schedule(), 250);
+      this.schedule();
+    },
+    stop() {
+      if (!this.timer) return;
+      clearInterval(this.timer);
+      this.timer = null;
+      const out = this.out;
+      this.out = null;
+      if (out && audio) {
+        out.gain.cancelScheduledValues(audio.currentTime);
+        out.gain.setValueAtTime(Math.max(0.0001, out.gain.value), audio.currentTime);
+        out.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + 0.6);
+        setTimeout(() => out.disconnect(), 800);
+      }
+    },
+    schedule() {
+      const ac = audio;
+      if (!ac || !this.out) return;
+      while (this.nextAt < ac.currentTime + 1.2) {
+        const at = this.nextAt;
+        const chord = this.CHORDS[this.bar % 4];
+        const beat = this.BAR / 4;
+        for (const f of chord) note(ac, this.out, f * 2, at, this.BAR * 0.95, 'triangle', 0.012);
+        note(ac, this.out, chord[0] / 2, at, beat * 1.6, 'sine', 0.05);
+        note(ac, this.out, chord[0] / 2, at + beat * 2, beat * 1.6, 'sine', 0.04);
+        for (let b = 0; b < 8; b++) {
+          if (Math.random() < 0.38) {
+            const f = this.MELODY[Math.floor(Math.random() * this.MELODY.length)];
+            note(ac, this.out, f, at + (b * beat) / 2, beat * 0.9, 'sine', 0.018);
+          }
+        }
+        this.nextAt += this.BAR;
+        this.bar++;
+      }
+    },
+  };
+  function updateMusic() {
+    if (features.music && !features.muted) music.start();
+    else music.stop();
+  }
+
+  function chime(kind) {
+    if (features.muted || !features.sound) return;
+    try {
+      audio = audioCtx();
+      if (!audio) return;
       const t0 = audio.currentTime;
       const notes = kind === 'attention' ? [880, 1175] : [660, 880];
       notes.forEach((f, i) => {
@@ -3247,20 +3731,123 @@
     else if (done) chime('done');
   }
 
+  // Speaker button: mute or unmute every sound (chimes, tones, music) in one click.
   const soundBtn = document.getElementById('sound');
+  const SPEAKER = (muted) =>
+    '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M2 6h3l4-3.5v11L5 10H2z"/>' +
+    (muted
+      ? '<path d="M11 5.5l4 5m0-5l-4 5" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round"/>'
+      : '<path d="M11 5.5c1 .7 1.5 1.6 1.5 2.5s-.5 1.8-1.5 2.5M12.5 3.5c1.7 1.2 2.5 2.8 2.5 4.5s-.8 3.3-2.5 4.5" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round"/>') +
+    '</svg>';
   function renderSound() {
-    soundBtn.textContent = soundOn ? '♪' : '–';
-    soundBtn.classList.toggle('off', !soundOn);
-    soundBtn.title = soundOn ? 'Sound on: chime when an agent needs you' : 'Sound off';
+    soundBtn.innerHTML = SPEAKER(features.muted);
+    soundBtn.classList.toggle('off', features.muted);
+    soundBtn.title = features.muted ? 'Sounds muted. Click to unmute' : 'Mute all sounds';
+    soundBtn.setAttribute('aria-label', soundBtn.title);
+    soundBtn.setAttribute('aria-pressed', String(features.muted));
   }
   soundBtn.onclick = () => {
-    soundOn = !soundOn;
-    renderSound();
-    vscode.postMessage({ type: 'setSound', on: soundOn });
-    if (soundOn) chime('done');
+    setFeature('muted', !features.muted);
+    if (!features.muted) chime('done');
   };
 
-  document.getElementById('settingsBtn').onclick = () => vscode.postMessage({ type: 'openSettings' });
+  // ------------------------------------------------------------------ settings menu
+
+  const FEATURE_ITEMS = [
+    { section: 'Sound' },
+    { key: 'sound', name: 'Chime when an agent needs you', desc: 'Approvals, questions and finished turns' },
+    { key: 'actionTones', name: 'Action tones', desc: 'Calls, reports, commits, pushes and test results' },
+    { key: 'music', name: 'Background music', desc: 'A quiet lo-fi loop' },
+    { section: 'Office' },
+    { key: 'speechBubbles', name: 'Speech bubbles', desc: '“Hey devops agent, I need you!”, “I’m done ✓”…' },
+    { key: 'leadTable', name: 'Leads table', desc: 'Session leads sit together at their own table' },
+    { key: 'dayNight', name: 'Day and night', desc: 'Sky and lights follow your clock' },
+    { key: 'effects', name: 'Paper planes and rockets', desc: 'Calls, reports and pushes fly across the office' },
+    { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
+  ];
+  const settingsBtn = document.getElementById('settingsBtn');
+  const settingsMenu = document.getElementById('settingsMenu');
+
+  /** Apply a switch here at once, then save it to the VS Code settings. */
+  function setFeature(key, on) {
+    if (!(key in features)) return;
+    features[key] = !!on;
+    applyFeatures();
+    vscode.postMessage({ type: 'setFeature', key, on: !!on });
+  }
+
+  function applyFeatures() {
+    renderSound();
+    updateMusic();
+    if (!features.speechBubbles) for (const a of actors.values()) (a.speech = null), (a.speechQueue.length = 0);
+    if (!features.effects) planes.length = 0;
+    if (settingsMenu && !settingsMenu.hidden) renderSettingsMenu();
+  }
+
+  function renderSettingsMenu() {
+    settingsMenu.innerHTML = '<div class="menu-title">Pixel Office</div>';
+    for (const item of FEATURE_ITEMS) {
+      if (item.section) {
+        const h = document.createElement('div');
+        h.className = 'menu-section';
+        h.textContent = item.section + (item.section === 'Sound' && features.muted ? ' · muted' : '');
+        settingsMenu.appendChild(h);
+        continue;
+      }
+      const on = !!features[item.key];
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'feature-row' + (features.muted && ['sound', 'actionTones', 'music'].includes(item.key) ? ' dim' : '');
+      b.setAttribute('role', 'menuitemcheckbox');
+      b.setAttribute('aria-checked', String(on));
+      b.innerHTML = `<div class="feature-text"><div class="feature-name">${escapeHtml(item.name)}</div><div class="feature-desc">${escapeHtml(item.desc)}${item.key === 'leadTable' ? ' (reloads the office)' : ''}</div></div><span class="switch${on ? ' on' : ''}" aria-hidden="true"></span>`;
+      b.onclick = (e) => {
+        e.stopPropagation();
+        setFeature(item.key, !features[item.key]);
+        if (item.key === 'actionTones' && features.actionTones) tone('arrive');
+        if (item.key === 'sound' && features.sound) chime('done');
+        renderSettingsMenu();
+        const again = settingsMenu.querySelectorAll('.feature-row')[FEATURE_ITEMS.filter((x) => x.key).indexOf(item)];
+        if (again) again.focus();
+      };
+      settingsMenu.appendChild(b);
+    }
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'menu-link';
+    all.textContent = 'All settings…';
+    all.onclick = () => {
+      settingsMenu.hidden = true;
+      vscode.postMessage({ type: 'openSettings' });
+    };
+    settingsMenu.appendChild(all);
+  }
+
+  settingsBtn.onclick = (e) => {
+    e.stopPropagation();
+    if (!settingsMenu.hidden) {
+      settingsMenu.hidden = true;
+      return;
+    }
+    if (!layoutMenu.hidden) layoutMenu.hidden = true;
+    renderSettingsMenu();
+    settingsMenu.hidden = false;
+    const r = settingsBtn.getBoundingClientRect();
+    settingsMenu.style.top = r.bottom + 4 + 'px';
+    settingsMenu.style.left = Math.max(4, Math.min(window.innerWidth - settingsMenu.offsetWidth - 4, r.right - settingsMenu.offsetWidth)) + 'px';
+    const first = settingsMenu.querySelector('.feature-row');
+    if (first) first.focus();
+  };
+  settingsBtn.setAttribute('aria-haspopup', 'true');
+  document.addEventListener('click', (e) => {
+    if (!settingsMenu.hidden && !settingsMenu.contains(e.target)) settingsMenu.hidden = true;
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !settingsMenu.hidden) {
+      settingsMenu.hidden = true;
+      settingsBtn.focus();
+    }
+  });
 
   // Orientation switch: Auto → Wide → Stacked. The icon shows the arrangement in use; "A" marks auto.
   const orientBtn = document.getElementById('orientBtn');
@@ -3346,6 +3933,15 @@
         }
       }
     }
+    if (LEAD) {
+      // the leads table along the bottom
+      g.globalAlpha = 0.85;
+      R(6, 38, 74, 6, '#6e2f3d');
+      g.globalAlpha = 1;
+      for (let i = 0; i < 6; i++) R(14 + i * 11, 38, 3, 2, '#f2c14e');
+      R(10, 40, 66, 3, '#8a5a32');
+      R(10, 41, 66, 1, '#d4a94e');
+    }
     return c;
   }
 
@@ -3375,6 +3971,7 @@
       return;
     }
     renderLayoutMenu();
+    settingsMenu.hidden = true;
     layoutMenu.hidden = false;
     const r = layoutBtn.getBoundingClientRect();
     layoutMenu.style.top = r.bottom + 4 + 'px';
@@ -3540,10 +4137,11 @@
       case 'init':
         folders = m.folders || [];
         officeName = String(m.officeName || '');
-        soundOn = m.sound !== false;
+        Object.assign(features, m.features && typeof m.features === 'object' ? m.features : { sound: m.sound !== false });
+        features.leadTable = m.features && 'leadTable' in m.features ? !!m.features.leadTable : LEAD_TABLE;
         hooksBtn.hidden = !!m.hooks;
         if (m.orientation) setOrientation(m.orientation);
-        renderSound();
+        applyFeatures();
         break;
       case 'agents':
         agents = Array.isArray(m.agents) ? m.agents : [];
@@ -3581,6 +4179,7 @@
         const e = actor.flashQueue.shift();
         actor.flash = { kind: e.kind, name: e.name, until: t + FLASH_MS };
       }
+      stepSpeech(actor, t);
     }
     for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
     launchRockets(t);
@@ -3593,10 +4192,12 @@
     blitWorld();
     drawOfficeName();
     drawDepartmentNames();
+    drawLeadPlate();
     drawBubbles(t);
     blitWorld();
     drawTeamLines(t);
     drawLabels(t);
+    drawSpeech(t);
     requestAnimationFrame(frame);
   }
 
@@ -3612,6 +4213,10 @@
     pool,
     outbox,
     TUNE,
+    features,
+    /** Is the background music playing (scheduler running)? */
+    musicPlaying: () => !!music.timer,
+    tone,
     /** Pretend it's this hour (0-24), or null for the real time. */
     setHour(h) {
       hourOverride = h;

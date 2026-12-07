@@ -30,6 +30,33 @@ async function setOfficeLayout(layout: string): Promise<void> {
   await config.update('layout', layout, target);
 }
 
+/** Switches in the office's settings menu: setting name under pixelOffice → default. */
+const FEATURES: Record<string, boolean> = {
+  muted: false,
+  sound: true,
+  actionTones: true,
+  music: false,
+  speechBubbles: true,
+  leadTable: true,
+  dayNight: true,
+  effects: true,
+  showExternalSessions: true,
+};
+
+function officeFeatures(): Record<string, boolean> {
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  return Object.fromEntries(Object.entries(FEATURES).map(([key, def]) => [key, config.get<boolean>(key, def) !== false]));
+}
+
+/** Saves a switch where it is already set (workspace beats user), else for the user. */
+async function setOfficeFeature(key: string, on: boolean): Promise<void> {
+  if (!(key in FEATURES)) return;
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  const inspect = config.inspect<boolean>(key);
+  const target = inspect?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await config.update(key, on, target);
+}
+
 const ORIENTATIONS = ['auto', 'wide', 'stacked'] as const;
 type OfficeOrientation = (typeof ORIENTATIONS)[number];
 
@@ -144,9 +171,9 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       manager.onDidChange((agents) => this.post({ type: 'agents', agents })),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.postInit()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (['sound', 'officeName', 'orientation'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
+        if (['officeName', 'orientation', ...Object.keys(FEATURES)].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
         if (['agentRoster', 'departments', 'departmentOverrides'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postRoster();
-        if (e.affectsConfiguration('pixelOffice.layout')) this.rerender();
+        if (e.affectsConfiguration('pixelOffice.layout') || e.affectsConfiguration('pixelOffice.leadTable')) this.rerender();
       }),
     );
     // Agent files come and go: re-read the roster now and then (listAgentDefs caches for 10 s).
@@ -210,7 +237,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       officeName: officeName(),
       type: 'init',
       folders: (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, path: f.uri.fsPath })),
-      sound: vscode.workspace.getConfiguration('pixelOffice').get<boolean>('sound', true),
+      features: officeFeatures(),
       orientation: officeOrientation(),
       hooks: hooksInstalled(),
       palettes: PALETTE_COUNT,
@@ -265,6 +292,9 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       case 'close':
         await this.manager.close(String(m.id));
         break;
+      case 'setFeature':
+        await setOfficeFeature(String(m.key), !!m.on);
+        break;
       case 'setSound':
         await vscode.workspace
           .getConfiguration('pixelOffice')
@@ -307,7 +337,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
 <link rel="stylesheet" href="${uri('office.css')}">
 <title>Pixel Office</title>
 </head>
-<body data-layout="${officeLayout()}" data-orientation="${officeOrientation()}">
+<body data-layout="${officeLayout()}" data-orientation="${officeOrientation()}" data-lead-table="${officeFeatures().leadTable ? 'on' : 'off'}">
 <div id="app">
   <div id="toolbar">
     <button id="add" class="primary" title="Launch a new Claude Code agent">+ Agent</button>
@@ -316,8 +346,8 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     <button id="orientBtn" class="icon" title="Orientation"></button>
     <button id="layoutBtn" class="ghost" title="Change the office layout" aria-haspopup="true">Layout</button>
     <button id="hooks" class="ghost" hidden title="Install Claude Code hooks for exact approval / done detection">Precise status</button>
-    <button id="settingsBtn" class="icon" title="Pixel Office settings" aria-label="Pixel Office settings"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
-    <button id="sound" class="icon" title="Sound when an agent needs you"></button>
+    <button id="settingsBtn" class="icon" title="Pixel Office settings: sounds, speech bubbles, leads table…" aria-label="Pixel Office settings" aria-haspopup="true"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M9.1 1l.4 1.9c.4.1.8.3 1.1.5l1.7-1 1.5 1.5-1 1.7c.2.3.4.7.5 1.1L15 7.1v2.1l-1.9.4c-.1.4-.3.8-.5 1.1l1 1.7-1.5 1.5-1.7-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.9c-.4-.1-.8-.3-1.1-.5l-1.7 1-1.5-1.5 1-1.7c-.2-.3-.4-.7-.5-1.1L1 9.1V6.9l1.9-.4c.1-.4.3-.8.5-1.1l-1-1.7 1.5-1.5 1.7 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2zM8 5.5a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg></button>
+    <button id="sound" class="icon" title="Mute all sounds"></button>
     <button id="zoomOut" class="icon" title="Zoom out">−</button>
     <button id="zoomFit" class="icon" title="Fit office to panel">⤢</button>
     <button id="zoomIn" class="icon" title="Zoom in">+</button>
@@ -329,6 +359,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
   </div>
 </div>
 <div id="layoutMenu" role="menu" hidden></div>
+<div id="settingsMenu" role="menu" hidden></div>
 <div id="launcher" hidden>
   <form id="launchForm" class="dialog">
     <h2>New agent</h2>

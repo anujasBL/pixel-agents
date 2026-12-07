@@ -2,7 +2,7 @@
   "name": "pixel-office",
   "displayName": "Pixel Office for Claude Code",
   "description": "A pixel-art office where your Claude Code agents come to life as animated characters.",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "local",
   "license": "MIT",
   "engines": {
@@ -203,7 +203,42 @@
         "pixelOffice.sound": {
           "type": "boolean",
           "default": true,
-          "description": "Play a short chime when an agent needs your attention."
+          "description": "Play a short chime when an agent needs your attention or finishes its turn."
+        },
+        "pixelOffice.muted": {
+          "type": "boolean",
+          "default": false,
+          "description": "Mute every Pixel Office sound (chimes, action tones and music). Toggled with the speaker button."
+        },
+        "pixelOffice.actionTones": {
+          "type": "boolean",
+          "default": true,
+          "description": "Short tones when an agent calls a teammate, a teammate reports back, on commits, pushes, compaction and test results."
+        },
+        "pixelOffice.music": {
+          "type": "boolean",
+          "default": false,
+          "description": "Play quiet generated lo-fi background music while the office is open."
+        },
+        "pixelOffice.speechBubbles": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show what agents say to each other and to you in speech bubbles (\"Hey devops agent, I need you!\", \"I'm done\")."
+        },
+        "pixelOffice.leadTable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Seat session leads together at their own table below the department desks."
+        },
+        "pixelOffice.dayNight": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let the sky and the office lights follow your clock (off: always daytime)."
+        },
+        "pixelOffice.effects": {
+          "type": "boolean",
+          "default": true,
+          "description": "Paper planes for calls and reports, and rockets for pushes."
         },
         "pixelOffice.contextWindow": {
           "type": "number",

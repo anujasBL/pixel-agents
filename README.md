@@ -37,6 +37,21 @@ needs your approval, and heads back to the lounge when it's done.
 - **Leads.** Every Claude Code session is a lead: it wears a small gold crown, its name tag has a ★ and a
   gold border, and its tooltip shows a ★ Lead badge plus the team currently working for it. Roster agents
   and helpers it calls don't wear crowns; their tooltips say who they're working for.
+- **Leads table.** Leads sit together at a long table on a red rug below the department desks, with a
+  "★ LEADS" plate on its front: 8 seats that fill from the middle out. Helpers they call sit at the nearest
+  free desks. When the table is full, extra leads take a desk as before. Sessions started as a roster agent
+  (`--agent`) still sit with their department. Switch it off (`pixelOffice.leadTable`) for a shorter office.
+- **Speech bubbles.** Agents say what's going on beside their heads:
+  - a lead calling a teammate: "Hey devops agent, I need you!", and the teammate: "On it: <its task>";
+  - a teammate finishing: "Done! Here's my report", and the lead: "Thanks, devops agent!";
+  - a lead finishing its turn ("I'm done ✓", "Done. Your turn!"), asking for approval or with a question;
+  - test results ("Tests pass ✓", "Tests failed ✗ Fixing…"), a new session ("Hi! Ready when you are")
+    and one going home ("Bye! Going home 👋").
+
+  Bubbles avoid each other: they flip to the other side of the head or stack higher.
+- **Sounds.** A chime when an agent needs you or finishes. Short action tones for calls, reports, commits,
+  pushes, compaction, test passes and failures, arrivals and goodbyes. Optional quiet lo-fi background
+  music, generated on the fly. The speaker button in the toolbar mutes everything at once.
 - **Agent roster.** Every custom agent in `.claude/agents` (and `~/.claude/agents`) is a character
   waiting in the lounge, each with its own look. When a session calls one (the `Agent` tool with that
   `subagent_type`), that character gets up, walks to its department's desks and works; when the task is
@@ -84,7 +99,10 @@ needs your approval, and heads back to the lounge when it's done.
 - **Time of day.** The windows show the real sky (dawn, day with clouds, sunset, night with stars and a
   moon), the wall clock tells the local time, and after dark the office dims to lamp light at occupied
   seats and the glow of the lounge's screens and machines.
-- **Settings.** The ⚙ button in the toolbar (or *Pixel Office: Open Settings*) opens the extension's settings.
+- **Settings.** The ⚙ button in the toolbar opens switches for the chime, action tones, background music,
+  speech bubbles, the leads table, day and night, paper planes and rockets, and sessions started elsewhere.
+  Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel Office: Open Settings*)
+  opens the full list.
 - **Office layout.** The **Layout** button in the toolbar (or *Pixel Office: Change Office Layout*)
   picks the furniture; each option shows a small floor plan in your department colours:
   - **Team tables** (default): two shared 4-seat tables per department, 8 seats each. Two sit facing
@@ -175,7 +193,14 @@ If you installed hooks before 0.11, click **Precise status** again to add `Sessi
 | `pixelOffice.showExternalSessions` | `true` | Show sessions started outside Pixel Office |
 | `pixelOffice.externalIdleMinutes` | `15` | Remove idle external sessions after this long |
 | `pixelOffice.permissionTimeoutSeconds` | `7` | Approval guess without hooks; `0` disables it |
-| `pixelOffice.sound` | `true` | Chime when an agent needs you |
+| `pixelOffice.sound` | `true` | Chime when an agent needs you or finishes |
+| `pixelOffice.muted` | `false` | Mute every sound (the speaker button) |
+| `pixelOffice.actionTones` | `true` | Tones for calls, reports, commits, pushes, compaction and tests |
+| `pixelOffice.music` | `false` | Quiet generated lo-fi background music |
+| `pixelOffice.speechBubbles` | `true` | Speech bubbles ("Hey devops agent, I need you!", "I'm done ✓") |
+| `pixelOffice.leadTable` | `true` | Seat session leads together at their own table |
+| `pixelOffice.dayNight` | `true` | Sky and lights follow your clock; off = always daytime |
+| `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes |
 | `pixelOffice.contextWindow` | `0` | Context window for the meter; `0` = auto (200k / 1M) |
 
 ## Build & install
