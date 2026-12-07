@@ -4136,7 +4136,7 @@
       const tipText = v.status === 'permission' && !features.approveFromOffice ? ' Or turn on <b>Approve from the office</b> in ⚙ to answer here next time.' : '';
       html += `<div class="card-hint">${v.status === 'question' ? 'It has a question for you.' : 'It needs your approval.'} Answer in ${where}.${tipText}</div>`;
     }
-    html += `<div class="card-actions"><button type="button" data-act="open"${v.channel === 'none' ? ' disabled title="It runs in a terminal outside Pixel Office"' : ''}>${OPEN_LABEL[v.channel] || 'Open'}</button>`;
+    html += `<div class="card-actions"><button type="button" data-act="chat" title="Show the conversation">💬 Chat</button><button type="button" data-act="open"${v.channel === 'none' ? ' disabled title="It runs in a terminal outside Pixel Office"' : ''}>${OPEN_LABEL[v.channel] || 'Open'}</button>`;
     if (busy && v.channel !== 'none') html += `<button type="button" data-act="stop" title="${v.channel === 'terminal' ? 'Press Esc in its terminal' : 'Opens its chat: press Esc there'}">■ Stop</button>`;
     html += '</div>';
     cardEl.querySelector('.card-top').innerHTML = html;
@@ -4184,6 +4184,10 @@
       const a = card.actor;
       const act = b.dataset.act;
       if (act === 'close') return closeCard();
+      if (act === 'chat') {
+        openChat(a.id);
+        return closeCard();
+      }
       if (act === 'open') {
         vscode.postMessage({ type: 'focus', id: a.id });
         return closeCard();
@@ -4198,6 +4202,10 @@
       if (!decision) return;
       vscode.postMessage({ type: 'decide', id: a.id, requestId: ap.id, decision });
       card.answered = ap.id;
+      if (chat && chat.id === a.id) {
+        chat.answered = ap.id;
+        refreshChat(true);
+      }
       const reply = { allow: 'Thanks! Going ahead', deny: "OK, I won't", stop: 'OK, stopping here', ask: 'Asking in the chat' }[decision];
       say(a, reply, decision === 'allow' ? 'done' : 'reply');
       renderCardTop(true);
@@ -4211,6 +4219,371 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && card) closeCard();
     });
+  }
+
+  // ------------------------------------------------------------------ chat window
+
+  /**
+   * A lead's conversation, read from its transcript by the extension: your prompts, its replies, and its tool
+   * calls folded into "N steps" groups. Docked in the corner, collapsed to its title bar, or expanded over the
+   * office. Messages go out the same way as from the card: typed into its terminal, or its chat tab opened.
+   */
+  const chatEl = document.getElementById('chatWin');
+  const CHAT_ENTRY_LIMIT = 400;
+  let chat = null; // { id, mode, entries, tools: Map, pending: [], unread, sig, gone }
+  let chatRestore = (vscode.getState() || {}).chat || null; // reopen after a reload, once the agent is known
+
+  function saveChatState() {
+    vscode.setState({ ...(vscode.getState() || {}), chat: chat ? { id: chat.id, mode: chat.mode } : null });
+  }
+
+  const TOOL_ICON = {
+    Read: '📄', Edit: '✏️', MultiEdit: '✏️', Write: '✏️', NotebookEdit: '✏️', Bash: '⌨️', PowerShell: '⌨️',
+    Grep: '🔍', Glob: '🔍', LS: '🔍', ToolSearch: '🔍', WebFetch: '🌐', WebSearch: '🌐', Agent: '👥', Task: '👥',
+    Skill: '✦', TodoWrite: '📝', TaskCreate: '📝', TaskUpdate: '📝', AskUserQuestion: '❓', ExitPlanMode: '📋',
+  };
+  const toolIcon = (name) => TOOL_ICON[name] || (name.startsWith('mcp__') ? '🔌' : '•');
+
+  /** A light Markdown subset: code blocks, inline code, bold and headings. Everything else stays as text. */
+  function chatMarkdown(text) {
+    const parts = String(text).split('```');
+    return parts
+      .map((part, i) => {
+        if (i % 2) {
+          const body = part.replace(/^[\w+-]*\n/, ''); // drop the language tag
+          return `<pre><code>${escapeHtml(body.replace(/\n$/, ''))}</code></pre>`;
+        }
+        // The line breaks next to a code block would show as blank lines (the bubble keeps line breaks).
+        if (i > 0) part = part.replace(/^\n/, '');
+        if (i < parts.length - 1) part = part.replace(/\n$/, '');
+        return escapeHtml(part)
+          .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+          .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+          .replace(/^#{1,6} +(.+)$/gm, '<b class="md-h">$1</b>');
+      })
+      .join('');
+  }
+
+  const chatTime = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  function openChat(id, mode) {
+    if (!chatEl) return;
+    if (chat && chat.id === id) {
+      setChatMode(mode || (chat.mode === 'collapsed' ? 'docked' : chat.mode));
+      return;
+    }
+    if (chat) vscode.postMessage({ type: 'closeChat', id: chat.id });
+    chat = { id, mode: mode || (chat && chat.mode !== 'collapsed' ? chat.mode : 'docked'), entries: [], tools: new Map(), pending: [], unread: 0, sig: '', gone: false, loading: true };
+    chatEl.innerHTML = `<div class="chat-head" title="Click to collapse or expand">
+        <span class="chat-title"></span><span class="chat-sub"></span><span class="chat-badge" hidden></span>
+        <button type="button" class="chat-btn" data-c="collapse"></button>
+        <button type="button" class="chat-btn" data-c="expand"></button>
+        <button type="button" class="chat-btn" data-c="close" title="Close the chat" aria-label="Close the chat">×</button>
+      </div>
+      <div class="chat-log" role="log" aria-live="polite"><div class="chat-empty">Loading the conversation…</div></div>
+      <button type="button" class="chat-jump" data-c="jump" hidden>↓ New messages</button>
+      <div class="chat-live"></div>
+      <form class="chat-form"><textarea rows="1" maxlength="4000" aria-label="Message"></textarea><button type="submit" class="primary">Send</button></form>
+      <div class="chat-note" aria-live="polite"></div>`;
+    const log = chatEl.querySelector('.chat-log');
+    log.addEventListener('scroll', () => {
+      if (chatAtBottom()) {
+        chat.unread = 0;
+        chatEl.querySelector('.chat-jump').hidden = true;
+        renderChatBadge();
+      }
+    });
+    const ta = chatEl.querySelector('textarea');
+    ta.addEventListener('input', () => {
+      ta.style.height = 'auto';
+      ta.style.height = Math.min(120, ta.scrollHeight) + 'px';
+    });
+    ta.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        chatEl.querySelector('.chat-form').requestSubmit();
+      }
+    });
+    chatEl.querySelector('.chat-form').onsubmit = (e) => {
+      e.preventDefault();
+      const text = ta.value.trim();
+      const v = chatView();
+      if (!text || !chat || !v || v.channel === 'none') return;
+      vscode.postMessage({ type: 'sendPrompt', id: chat.id, text });
+      if (v.channel === 'terminal' && v.status !== 'permission' && v.status !== 'question') {
+        chat.pending.push(text);
+        renderChatPending();
+        scrollChatToBottom();
+        const actor = actors.get(chat.id);
+        if (actor) say(actor, 'You: ' + text, 'you');
+      }
+      ta.value = '';
+      ta.style.height = 'auto';
+    };
+    chatEl.hidden = false;
+    setChatMode(chat.mode);
+    refreshChat(true);
+    vscode.postMessage({ type: 'openChat', id });
+    saveChatState();
+  }
+
+  function closeChat() {
+    if (!chat) return;
+    vscode.postMessage({ type: 'closeChat', id: chat.id });
+    clearTimeout(chat.noticeTimer);
+    chat = null;
+    chatEl.hidden = true;
+    chatEl.innerHTML = '';
+    saveChatState();
+  }
+
+  function setChatMode(mode) {
+    if (!chat) return;
+    chat.mode = ['docked', 'collapsed', 'expanded'].includes(mode) ? mode : 'docked';
+    chatEl.classList.remove('docked', 'collapsed', 'expanded');
+    chatEl.classList.add(chat.mode);
+    // Expanded fills the office below the toolbar.
+    chatEl.style.top = chat.mode === 'expanded' ? Math.round(stage.getBoundingClientRect().top + 6) + 'px' : '';
+    const col = chatEl.querySelector('[data-c="collapse"]');
+    const exp = chatEl.querySelector('[data-c="expand"]');
+    col.textContent = chat.mode === 'collapsed' ? '▴' : '▾';
+    col.title = chat.mode === 'collapsed' ? 'Open the chat' : 'Collapse to the title bar';
+    exp.textContent = chat.mode === 'expanded' ? '⤡' : '⤢';
+    exp.title = chat.mode === 'expanded' ? 'Back to the corner' : 'Expand over the office';
+    if (chat.mode !== 'collapsed') {
+      chat.unread = 0;
+      scrollChatToBottom();
+    }
+    renderChatBadge();
+    saveChatState();
+  }
+
+  const chatView = () => (chat ? agents.find((a) => a.id === chat.id) : null);
+  function chatAtBottom() {
+    const log = chatEl.querySelector('.chat-log');
+    return !log || log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+  }
+  function scrollChatToBottom() {
+    const log = chatEl.querySelector('.chat-log');
+    if (log) log.scrollTop = log.scrollHeight;
+    const jump = chatEl.querySelector('.chat-jump');
+    if (jump) jump.hidden = true;
+  }
+  function renderChatBadge() {
+    const b = chatEl.querySelector('.chat-badge');
+    if (!b) return;
+    b.hidden = !chat.unread;
+    b.textContent = chat.unread > 99 ? '99+' : String(chat.unread);
+  }
+
+  /** Lines from the extension: the history (reset) or new lines. */
+  function onChatLines(m) {
+    if (!chat || m.id !== chat.id) return;
+    const log = chatEl.querySelector('.chat-log');
+    const stick = chatAtBottom();
+    if (m.reset) {
+      chat.entries = [];
+      chat.tools.clear();
+      log.innerHTML = '';
+      chat.loading = false;
+    }
+    if (m.gone) chat.gone = true;
+    const entries = Array.isArray(m.entries) ? m.entries : [];
+    let fresh = 0;
+    for (const e of entries) {
+      if (addChatEntry(log, e)) fresh++;
+      if (e.k === 'you' && chat.pending.length) chat.pending.shift();
+    }
+    chat.entries.push(...entries);
+    if (chat.entries.length > CHAT_ENTRY_LIMIT) {
+      chat.entries.splice(0, chat.entries.length - CHAT_ENTRY_LIMIT);
+      while (log.childElementCount > CHAT_ENTRY_LIMIT) log.firstElementChild.remove();
+    }
+    if (!log.querySelector('.chat-msg, .chat-tools, .chat-sys')) {
+      log.innerHTML = `<div class="chat-empty">${m.gone ? 'This session has ended.' : 'No messages yet. Its transcript appears as soon as it starts.'}</div>`;
+    } else {
+      const empty = log.querySelector('.chat-empty');
+      if (empty) empty.remove();
+    }
+    renderChatPending();
+    if (m.reset || stick) scrollChatToBottom();
+    else if (fresh) chatEl.querySelector('.chat-jump').hidden = false;
+    if (!m.reset && fresh && chat.mode === 'collapsed') {
+      chat.unread += fresh;
+      renderChatBadge();
+    }
+    refreshChat(true);
+  }
+
+  /** Add one entry to the log; returns true when it is something new to read. */
+  function addChatEntry(log, e) {
+    if (e.k === 'result') {
+      const line = chat.tools.get(e.id);
+      if (line) {
+        line.classList.add(e.error ? 'failed' : 'done');
+        line.querySelector('.tool-state').textContent = e.error ? '✗' : '✓';
+        updateToolGroup(line.closest('.chat-tools'));
+      }
+      return false;
+    }
+    const when = `${chatTime(e.at)}`;
+    if (e.k === 'tool') {
+      let group = log.lastElementChild;
+      if (!group || !group.classList.contains('chat-tools')) {
+        group = document.createElement('details');
+        group.className = 'chat-tools';
+        group.innerHTML = '<summary></summary><div class="tool-list"></div>';
+        log.appendChild(group);
+      }
+      const line = document.createElement('div');
+      line.className = 'tool-line' + (e.full ? ' has-full' : '');
+      line.title = when + (e.full ? ' · click for the full command' : '');
+      line.innerHTML = `<span class="tool-icon">${toolIcon(e.name)}</span><span class="tool-label">${escapeHtml(e.label)}</span>${e.detail ? ` <span class="tool-detail">${escapeHtml(e.detail)}</span>` : ''}<span class="tool-state"></span>${e.full ? `<pre class="tool-full" hidden>${escapeHtml(e.full)}</pre>` : ''}`;
+      group.querySelector('.tool-list').appendChild(line);
+      chat.tools.set(e.id, line);
+      updateToolGroup(group);
+      return false;
+    }
+    const el = document.createElement('div');
+    if (e.k === 'note') {
+      el.className = 'chat-sys';
+      el.textContent = e.text;
+    } else {
+      el.className = 'chat-msg ' + (e.k === 'you' ? 'from-you' : 'from-claude');
+      el.title = when;
+      el.innerHTML = e.k === 'you' ? escapeHtml(e.text) : chatMarkdown(e.text);
+    }
+    log.appendChild(el);
+    return e.k === 'claude' || e.k === 'note';
+  }
+
+  /** "6 steps · Running npm test", with failures counted. */
+  function updateToolGroup(group) {
+    if (!group) return;
+    const lines = group.querySelectorAll('.tool-line');
+    const failed = group.querySelectorAll('.tool-line.failed').length;
+    const last = lines[lines.length - 1];
+    const lastText = last ? [last.querySelector('.tool-label').textContent, last.querySelector('.tool-detail')?.textContent].filter(Boolean).join(' ') : '';
+    group.querySelector('summary').innerHTML = `<span class="tool-count">${lines.length} step${lines.length === 1 ? '' : 's'}</span>${failed ? ` <span class="tool-failed">${failed} failed</span>` : ''} <span class="tool-last">${escapeHtml(lastText)}</span>`;
+  }
+
+  /** Messages sent from here that haven't reached the transcript yet. */
+  function renderChatPending() {
+    const log = chatEl.querySelector('.chat-log');
+    log.querySelectorAll('.chat-msg.pending').forEach((n) => n.remove());
+    for (const text of chat.pending) {
+      const el = document.createElement('div');
+      el.className = 'chat-msg from-you pending';
+      el.title = 'Sending…';
+      el.textContent = text;
+      log.appendChild(el);
+    }
+  }
+
+  /** Header, what it's doing now, a waiting approval, and whether you can write to it. */
+  function refreshChat(force) {
+    if (!chat) {
+      if (chatRestore && agents.some((a) => a.id === chatRestore.id)) {
+        const r = chatRestore;
+        chatRestore = null;
+        openChat(r.id, r.mode);
+      }
+      return;
+    }
+    const v = chatView();
+    const ap = v && v.approval && v.approval.until > Date.now() && chat.answered !== v.approval.id ? v.approval : null;
+    const sig = JSON.stringify([v && v.name, v && v.status, v && v.label, v && v.detail, v && v.channel, ap && ap.id, chat.gone]);
+    if (!force && sig === chat.sig) return;
+    chat.sig = sig;
+    chatEl.querySelector('.chat-title').textContent = v ? '★ ' + v.name : 'Session ended';
+    const sub = chatEl.querySelector('.chat-sub');
+    sub.textContent = v ? v.label + (v.detail ? ' · ' + v.detail : '') : '';
+    sub.className = 'chat-sub ' + (v ? v.status : 'idle');
+    const live = chatEl.querySelector('.chat-live');
+    let html = '';
+    if (ap) {
+      html = `<div class="approval"><div class="approval-title">🔔 Wants to use <b>${escapeHtml(ap.tool)}</b></div>${ap.detail ? `<code>${escapeHtml(ap.detail)}</code>` : ''}
+        <div class="approval-btns"><button type="button" class="primary" data-c="allow">Allow</button><button type="button" data-c="deny">Deny</button><button type="button" data-c="stop-deny" title="Deny it and end Claude's turn">Deny &amp; stop</button></div>
+        <div class="approval-foot"><button type="button" class="link" data-c="ask">Answer in the chat instead</button><span class="countdown"></span></div></div>`;
+    } else if (v && (v.status === 'permission' || v.status === 'question')) {
+      const where = v.channel === 'terminal' ? 'its terminal' : v.channel === 'chat' ? 'its chat tab' : 'the terminal it runs in';
+      html = `<div class="chat-wait">${v.status === 'question' ? 'It has a question for you' : 'It needs your approval'}: answer in ${where}. <button type="button" class="link" data-c="open"${v.channel === 'none' ? ' disabled' : ''}>Open it</button></div>`;
+    } else if (v && BUSY.has(v.status)) {
+      html = `<div class="chat-typing"><span class="dots"><i></i><i></i><i></i></span>${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}`;
+      if (v.channel !== 'none') html += `<button type="button" class="link stop" data-c="stop" title="${v.channel === 'terminal' ? 'Press Esc in its terminal' : 'Opens its chat: press Esc there'}">■ Stop</button>`;
+      html += '</div>';
+    }
+    live.innerHTML = html;
+    const ta = chatEl.querySelector('textarea');
+    const send = chatEl.querySelector('.chat-form button');
+    const off = !v || v.channel === 'none';
+    ta.disabled = send.disabled = off;
+    ta.placeholder = !v
+      ? 'This session has ended'
+      : v.channel === 'terminal'
+        ? `Message ${v.name}… (Enter to send)`
+        : v.channel === 'chat'
+          ? `Message ${v.name}… (opens its chat tab to send)`
+          : 'Runs outside Pixel Office: read only';
+    updateChatCountdown();
+  }
+
+  function updateChatCountdown() {
+    if (!chat) return;
+    const v = chatView();
+    const el = chatEl.querySelector('.chat-live .countdown');
+    if (!el || !v || !v.approval) return;
+    const left = Math.ceil((v.approval.until - Date.now()) / 1000);
+    if (left <= 0) return refreshChat(true);
+    el.textContent = `${left} s left`;
+  }
+
+  function showChatNotice(text) {
+    if (!chat || !text) return;
+    const note = chatEl.querySelector('.chat-note');
+    note.textContent = text;
+    if (text !== 'Sent') chat.pending = [];
+    renderChatPending();
+    clearTimeout(chat.noticeTimer);
+    chat.noticeTimer = setTimeout(() => (note.textContent = ''), 5000);
+  }
+
+  if (chatEl) {
+    chatEl.addEventListener('click', (e) => {
+      if (!chat) return;
+      const line = e.target.closest('.tool-line.has-full');
+      if (line && !e.target.closest('.tool-full')) {
+        const pre = line.querySelector('.tool-full');
+        pre.hidden = !pre.hidden;
+        return;
+      }
+      const b = e.target.closest('[data-c]');
+      if (!b) {
+        // A click on the title bar toggles between collapsed and open.
+        if (e.target.closest('.chat-head')) setChatMode(chat.mode === 'collapsed' ? 'docked' : 'collapsed');
+        return;
+      }
+      if (b.disabled) return;
+      const c = b.dataset.c;
+      const v = chatView();
+      if (c === 'close') return closeChat();
+      if (c === 'collapse') return setChatMode(chat.mode === 'collapsed' ? 'docked' : 'collapsed');
+      if (c === 'expand') return setChatMode(chat.mode === 'expanded' ? 'docked' : 'expanded');
+      if (c === 'jump') return scrollChatToBottom();
+      if (c === 'open') return vscode.postMessage({ type: 'focus', id: chat.id });
+      if (c === 'stop') return vscode.postMessage({ type: 'stop', id: chat.id });
+      const ap = v && v.approval;
+      const decision = { allow: 'allow', deny: 'deny', 'stop-deny': 'stop', ask: 'ask' }[c];
+      if (!ap || !decision) return;
+      vscode.postMessage({ type: 'decide', id: chat.id, requestId: ap.id, decision });
+      chat.answered = ap.id;
+      if (card && card.actor.id === chat.id) card.answered = ap.id;
+      const actor = actors.get(chat.id);
+      if (actor) say(actor, { allow: 'Thanks! Going ahead', deny: "OK, I won't", stop: 'OK, stopping here', ask: 'Asking in the chat' }[decision], decision === 'allow' ? 'done' : 'reply');
+      refreshChat(true);
+      if (decision === 'ask') vscode.postMessage({ type: 'focus', id: chat.id });
+    });
+    window.addEventListener('resize', () => chat && chat.mode === 'expanded' && setChatMode('expanded'));
   }
 
   // ------------------------------------------------------------------ launcher
@@ -4373,6 +4746,7 @@
         syncActors(agents);
         renderChips();
         refreshCard();
+        refreshChat();
         break;
       case 'roster':
         roster = Array.isArray(m.agents) ? m.agents : [];
@@ -4387,6 +4761,10 @@
         break;
       case 'notice':
         if (card && card.actor.id === m.id) showCardNotice(String(m.text || ''));
+        if (chat && chat.id === m.id) showChatNotice(String(m.text || ''));
+        break;
+      case 'chat':
+        onChatLines(m);
         break;
     }
   });
@@ -4410,7 +4788,10 @@
       stepSpeech(actor, t);
     }
     for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
-    if (card && Math.floor(t / 250) !== Math.floor((t - dt * 1000) / 250)) updateCardCountdown();
+    if (Math.floor(t / 250) !== Math.floor((t - dt * 1000) / 250)) {
+      if (card) updateCardCountdown();
+      if (chat) updateChatCountdown();
+    }
     launchRockets(t);
 
     layout();

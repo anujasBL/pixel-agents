@@ -156,6 +156,15 @@ needs your approval, and heads back to the lounge when it's done.
     turn) and **Answer in the chat instead**, plus a countdown.
 
   Sessions running in a terminal outside VS Code can be watched but not messaged or stopped.
+- **Chat window.** **💬 Chat** on a lead's card opens its conversation, read from its transcript: your prompts
+  (blue, right), its replies (left, with code blocks), and its tool calls folded into "6 steps · Running npm test"
+  lines (click to unfold, click a step for the full command; failures are marked ✗). It follows along live, shows
+  what the agent is doing, a waiting approval (with Allow / Deny when **Approve from the office** is on) and a
+  ■ Stop. Type below to message it the same way as from the card (Enter sends, Shift+Enter for a new line).
+  - **▾ Collapse** shrinks it to its title bar, with a count of new messages; click the bar to open it again.
+  - **⤢ Expand** spreads it over the office in a centred reading column; **⤡** puts it back in the corner.
+
+  The window remembers which chat was open and how, across reloads. It shows the last 3 MB of the transcript.
 - **Click a chip** to jump straight to its terminal or chat. **×** on a chip closes that agent.
 - **External sessions**: Claude Code sessions for the open workspace that were started elsewhere
   (another terminal, the Claude Code extension) show up too, named after their AI-generated title.

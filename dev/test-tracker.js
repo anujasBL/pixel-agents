@@ -290,6 +290,41 @@ console.log('chunked writes: ok');
   console.log('departments: ok');
 }
 
+{
+  // Chat window: transcript records become chat lines.
+  const { ChatReader } = require('../out/chat');
+  const file = path.join(dir, 'chat.jsonl');
+  const ts = '2026-12-07T10:00:00.000Z';
+  const rec = (o) => JSON.stringify({ timestamp: ts, uuid: 'u' + Math.random(), ...o }) + '\n';
+  fs.writeFileSync(
+    file,
+    rec({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: '<system-reminder>ignore me</system-reminder>Add a printer' } }) +
+      rec({ type: 'user', isMeta: true, message: { role: 'user', content: 'meta' } }) +
+      rec({ type: 'user', origin: { kind: 'task-notification' }, message: { role: 'user', content: '<task-notification>x</task-notification>' } }) +
+      rec({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'On it.' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test', description: 'Run the tests' } }] } }) +
+      rec({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', is_error: true, content: 'boom' }] } }) +
+      rec({ type: 'user', message: { role: 'user', content: '<command-name>/compact</command-name><command-args>keep it short</command-args>' } }) +
+      rec({ type: 'system', subtype: 'compact_boundary' }) +
+      rec({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }) +
+      rec({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'helper text' }] } }),
+  );
+  const r = new ChatReader(file);
+  const got = r.read().map((e) => [e.k, e.text || e.label || '', e.error, e.full].filter((x) => x !== undefined));
+  assert.deepStrictEqual(got, [
+    ['you', 'Add a printer'],
+    ['claude', 'On it.'],
+    ['tool', 'Running', 'npm test'],
+    ['result', '', true],
+    ['you', '/compact keep it short'],
+    ['note', 'Conversation compacted'],
+    ['note', 'Interrupted'],
+  ]);
+  fs.appendFileSync(file, rec({ type: 'assistant', message: { content: [{ type: 'text', text: 'Fixed.' }] } }));
+  assert.deepStrictEqual(r.read().map((e) => e.text), ['Fixed.']);
+  assert.deepStrictEqual(r.read(), []);
+  console.log('chat lines: ok');
+}
+
 const real = process.argv[2];
 if (real) {
   const r = new SessionTracker(path.basename(real, '.jsonl'), () => real, 2 * 1024 * 1024);

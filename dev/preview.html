@@ -36,6 +36,7 @@
 <div id="layoutMenu" role="menu" hidden></div>
 <div id="settingsMenu" role="menu" hidden></div>
 <div id="agentCard" role="dialog" aria-label="Agent actions" hidden></div>
+<div id="chatWin" role="dialog" aria-label="Chat" hidden></div>
 <script>
   document.body.dataset.layout = sessionStorage.getItem('layout') || 'teamTables';
   document.body.dataset.orientation = sessionStorage.getItem('orientation') || 'auto';
@@ -160,6 +161,7 @@
         const note = a.channel === 'terminal' ? (a.status === 'permission' || a.status === 'question' ? 'It is waiting for your answer. Answer it first.' : 'Sent') : a.channel === 'chat' ? 'Opened its chat with your message: press Enter there to send' : "Can't send";
         post({ type: 'notice', id: m.id, text: note });
         if (note === 'Sent') setTimeout(() => { setState(a, STATES[2]); sendAgents(); }, 800);
+        if (note === 'Sent') fakeReply(m.id, m.text);
       }
       if (m.type === 'stop') {
         const a = agentOf(m.id);
@@ -180,6 +182,11 @@
       }
       if (m.type === 'openSettings') alert('Would open Settings filtered to @ext:local.pixel-office');
       if (m.type === 'reload') location.reload();
+      if (m.type === 'openChat') {
+        fake.chatOpen = m.id;
+        setTimeout(() => post({ type: 'chat', id: m.id, reset: true, entries: fakeChat(m.id) }), 150);
+      }
+      if (m.type === 'closeChat' && fake.chatOpen === m.id) fake.chatOpen = null;
       if (m.type === 'setLayout') {
         sessionStorage.setItem('layout', m.layout);
         location.reload();
@@ -197,6 +204,47 @@
     setState(s) { sessionStorage.setItem('st', JSON.stringify(s)); },
   });
   function post(m) { window.postMessage(m, '*'); }
+
+  // ---- fake transcript lines for the chat window
+  let chatSeq = 0;
+  const cid = () => 'c' + chatSeq++;
+  function fakeChat(id) {
+    const t0 = Date.now() - 20 * 60_000;
+    const at = (min) => t0 + min * 60_000;
+    const e = [];
+    e.push({ k: 'you', id: cid(), at: at(0), text: 'Add a printer to the office so agents can print the docs they write' });
+    e.push({ k: 'claude', id: cid(), at: at(0.2), text: "I'll look at how the office equipment is drawn first." });
+    const tools = [
+      ['Read', 'Reading', 'office.js', 'D:/Sample Repos/pixel agents/media/office.js'],
+      ['Grep', 'Searching', 'RESOURCES', 'RESOURCES'],
+      ['Read', 'Reading', 'sprites.js', 'D:/Sample Repos/pixel agents/media/sprites.js'],
+      ['Edit', 'Editing', 'sprites.js', 'D:/Sample Repos/pixel agents/media/sprites.js'],
+      ['Edit', 'Editing', 'office.js', 'D:/Sample Repos/pixel agents/media/office.js'],
+      ['Bash', 'Running', 'Run the tests', 'npm test -- --coverage'],
+    ];
+    tools.forEach(([name, label, detail, full], i) => {
+      const tid = cid();
+      e.push({ k: 'tool', id: tid, at: at(1 + i * 0.5), name, label, detail, full });
+      e.push({ k: 'result', id: tid, at: at(1.2 + i * 0.5), error: i === 5 });
+    });
+    e.push({ k: 'claude', id: cid(), at: at(5), text: 'One test failed: the printer blocks the outbox tile. Moving it one tile left.' });
+    const fix = cid();
+    e.push({ k: 'tool', id: fix, at: at(5.5), name: 'Edit', label: 'Editing', detail: 'office.js', full: 'D:/Sample Repos/pixel agents/media/office.js' });
+    e.push({ k: 'result', id: fix, at: at(5.6), error: false });
+    e.push({ k: 'note', id: cid(), at: at(6), text: 'Conversation compacted' });
+    e.push({ k: 'claude', id: cid(), at: at(7), text: "## Done\n\nThe **printer** now stands by the front wall:\n\n- agents walk over when they write a `.md` file\n- the pages feed out, then they carry the printout back\n\n```js\nprinter: { tile: [0, ROWS - 1], approach: [0, ROWS - 2], face: 'down' }\n```\n\nAll tests pass now." });
+    e.push({ k: 'you', id: cid(), at: at(9), text: 'Nice. Make the pages feed out a bit slower' });
+    const busy = cid();
+    e.push({ k: 'tool', id: busy, at: at(9.2), name: 'Read', label: 'Reading', detail: 'office.js', full: 'D:/Sample Repos/pixel agents/media/office.js' });
+    return e;
+  }
+  function fakeReply(id, text) {
+    const send = (entries, ms) => setTimeout(() => { if (fake.chatOpen === id) post({ type: 'chat', id, reset: false, entries }); }, ms);
+    send([{ k: 'you', id: cid(), at: Date.now(), text }], 700);
+    const t1 = cid();
+    send([{ k: 'claude', id: cid(), at: Date.now(), text: 'On it.' }, { k: 'tool', id: t1, at: Date.now(), name: 'Grep', label: 'Searching', detail: 'PRINT_MS', full: 'PRINT_MS' }], 1600);
+    send([{ k: 'result', id: t1, at: Date.now(), error: false }, { k: 'claude', id: cid(), at: Date.now(), text: 'Done: the pages now take `2.4 s` instead of 1.6 s.' }], 2600);
+  }
   fake.officeName = 'pixel agents';
   function sendInit() { post({ type: 'init', folders: [{ name: 'pixel agents', path: 'D:/Sample Repos/pixel agents' }], features: window.previewFeatures, hooks: false, officeName: fake.officeName, orientation: fake.orientation || sessionStorage.getItem('orientation') || 'auto' }); }
   const ROSTER_NAMES = ['angular-dev', 'angular-styling', 'azure-devops-agent', 'bizlogic-documenter', 'code-reviewer', 'database-expert', 'devextreme-expert', 'devops-agent', 'dotnet-analyser', 'dotnet-backend', 'jpm-api-agent', 'qa-engineer', 'release-doc-generator', 'release-handoff', 'release-notes', 'security-reviewer', 'solution-architect', 'solution-documenter', 'sonar-fixer', 'spec-author', 'trd-analyst', 'ui-designer', 'unit-test-writer', 'wiki-writer'];

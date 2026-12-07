@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { agentLabel, isSafeAgentName, listAgentDefs } from './agents';
+import { ChatEntry, ChatReader } from './chat';
 import { HookEventReader, OfficeDecision, writeDecision } from './hooks';
 import { findProjectDirs, locateSessionFile, mtimeMs } from './paths';
 import { short, tabMatchesTitle } from './toolInfo';
@@ -10,6 +11,15 @@ import { SessionTracker } from './transcript';
 import { AgentView, HookEvent, PendingApproval } from './types';
 
 export const PALETTE_COUNT = 8;
+
+export interface ChatUpdate {
+  id: string;
+  entries: ChatEntry[];
+  /** Replace the window's lines instead of adding to them. */
+  reset: boolean;
+  /** The agent is gone. */
+  gone?: boolean;
+}
 const STATE_KEY = 'pixelOffice.agents';
 const POLL_MS = 400;
 /** When adopting an existing transcript, only its tail is needed to know the current state. */
@@ -90,6 +100,11 @@ export class AgentManager implements vscode.Disposable {
   private lastJson = '';
   private views: AgentView[] = [];
   private tick = 0;
+  /** Open chat windows: agent id -> its transcript reader (null until the transcript is found). */
+  private readonly chats = new Map<string, ChatReader | null>();
+  private readonly chatEmitter = new vscode.EventEmitter<ChatUpdate>();
+  /** Chat lines for an open chat window: the history (reset) or what was written since. */
+  readonly onChat = this.chatEmitter.event;
 
   constructor(private readonly context: vscode.ExtensionContext) {
     this.restore();
@@ -115,6 +130,7 @@ export class AgentManager implements vscode.Disposable {
     clearInterval(this.timer);
     this.disposables.forEach((d) => d.dispose());
     this.changeEmitter.dispose();
+    this.chatEmitter.dispose();
   }
 
   get current(): AgentView[] {
@@ -177,7 +193,7 @@ export class AgentManager implements vscode.Disposable {
    */
   sendPrompt(id: string, text: string): string {
     const a = this.agents.get(id);
-    const msg = text.replace(/s+/g, ' ').trim().slice(0, 4000);
+    const msg = text.replace(/\s+/g, ' ').trim().slice(0, 4000);
     if (!a || !msg) return '';
     const channel = channelOf(a);
     if (channel === 'terminal') {
@@ -200,7 +216,7 @@ export class AgentManager implements vscode.Disposable {
     if (!a) return '';
     const channel = channelOf(a);
     if (channel === 'terminal') {
-      a.terminal!.sendText('', false);
+      a.terminal!.sendText('\u001b', false);
       return 'Stopped';
     }
     if (channel === 'chat') {
@@ -208,6 +224,42 @@ export class AgentManager implements vscode.Disposable {
       return 'Opened its chat: press Esc there to stop it';
     }
     return "Can't stop it from here: it runs in a terminal outside Pixel Office";
+  }
+
+  /** Start following an agent's transcript for its chat window; the history is sent at once. */
+  openChat(id: string): void {
+    this.chats.set(id, null);
+    this.pollChat(id, true);
+  }
+
+  /** Stop following a chat; without an id, every chat (the office reloaded). */
+  closeChat(id?: string): void {
+    if (id === undefined) this.chats.clear();
+    else this.chats.delete(id);
+  }
+
+  private pollChat(id: string, opening = false): void {
+    const a = this.agents.get(id);
+    if (!a) {
+      this.chats.delete(id);
+      this.chatEmitter.fire({ id, entries: [], reset: true, gone: true });
+      return;
+    }
+    const file = a.tracker.file;
+    const reader = this.chats.get(id);
+    if (!file) {
+      if (opening) this.chatEmitter.fire({ id, entries: [], reset: true });
+      return;
+    }
+    if (!reader || reader.file !== file) {
+      // First read, or the agent moved on to a new session (/clear): start the window over.
+      const r = new ChatReader(file);
+      this.chats.set(id, r);
+      this.chatEmitter.fire({ id, entries: r.read(), reset: true });
+      return;
+    }
+    const entries = reader.read();
+    if (entries.length) this.chatEmitter.fire({ id, entries, reset: false });
   }
 
   /** Answer a permission request that is waiting for the office. */
@@ -278,6 +330,7 @@ export class AgentManager implements vscode.Disposable {
 
     for (const a of this.agents.values()) a.tracker.poll(now);
     for (const ev of this.hookReader.poll()) this.applyHook(ev);
+    for (const id of [...this.chats.keys()]) this.pollChat(id);
     if (force || this.tick % 3 === 0) {
       for (const a of this.agents.values()) a.tracker.pollSubagents(now);
     }
