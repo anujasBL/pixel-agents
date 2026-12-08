@@ -36,8 +36,14 @@ Each character shows what its agent is doing:
 ![Agents finish, walk to the lounge, then hurry back to their desks](docs/media/desk-and-lounge.gif)
 
 Two rooms joined by a doorway. Busy agents (thinking, running tools, waiting
-for approval) work at their own desk. A few seconds after a turn ends, the agent walks to the lounge
-(sofas, armchairs, kitchen) and waits there for your next prompt. Newly launched agents start in the lounge.
+for approval) work at their own desk. Newly launched agents start in the lounge.
+
+When a session lead finishes, it stays at its desk for 5 minutes waiting for more work. It waves now and then
+and asks "Got more work for me?". Hover over it to see how long until its break. If you send no new prompt in
+that time, it walks to the lounge for a coffee break (sofas, armchairs, kitchen) and waits there for your next
+prompt. Change the wait under **Lead waits for more work** in the ⚙ menu, or with
+`pixelOffice.leadWaitMinutes`. Set it to Off and the lead heads to the lounge a few seconds after its turn.
+Helpers and roster agents still go to the lounge as soon as they finish.
 
 ### Lounge life
 
@@ -252,15 +258,17 @@ The window remembers which chat was open and how, across reloads. It shows the l
 
 ![Switching speech bubbles and day and night from the settings menu](docs/media/settings.gif)
 
-The ⚙ button in the toolbar opens switches for the chime, action tones, background music,
-speech bubbles, the leads table, day and night, paper planes and rockets, sessions started elsewhere,
-and approving from the office.
+The ⚙ button in the toolbar opens these settings: a volume slider; switches for the chime, action tones,
+background music, speech bubbles, the leads table, day and night, paper planes and rockets, sessions
+started elsewhere and approving from the office; and how long a lead waits for more work.
 Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
 opens the full list.
 
 A chime when an agent needs you or finishes. Short action tones for calls, reports, commits,
 pushes, compaction, test passes and failures, arrivals and goodbyes. Optional quiet lo-fi background
-music, generated on the fly. The speaker button in the toolbar mutes everything at once.
+music, generated on the fly. The speaker button in the toolbar mutes everything at once. To change the
+volume, scroll over the speaker button or use the slider in the ⚙ menu. Volume 70 is the default, and 100 is
+about twice as loud.
 
 ### Going home
 
@@ -351,6 +359,8 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 | `pixelOffice.permissionTimeoutSeconds` | `7` | Approval guess without hooks; `0` disables it |
 | `pixelOffice.sound` | `true` | Chime when an agent needs you or finishes |
 | `pixelOffice.muted` | `false` | Mute every sound (the speaker button) |
+| `pixelOffice.volume` | `70` | Volume of every sound, 0 to 100 (slider in the ⚙ menu, or scroll over the speaker) |
+| `pixelOffice.leadWaitMinutes` | `5` | Minutes a lead waits at its desk for more work before a coffee break; `0` = straight to the lounge |
 | `pixelOffice.actionTones` | `true` | Tones for calls, reports, commits, pushes, compaction and tests |
 | `pixelOffice.music` | `false` | Quiet generated lo-fi background music |
 | `pixelOffice.speechBubbles` | `true` | Speech bubbles ("Hey devops agent, I need you!", "I'm done ✓") |

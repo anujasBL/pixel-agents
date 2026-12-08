@@ -706,6 +706,42 @@ select {
   left: 14px;
 }
 
+.number-row {
+  cursor: default;
+}
+
+.volume-row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.volume-slider {
+  flex: 1 1 100%;
+  order: 3;
+  margin: 2px 0 0;
+  accent-color: var(--vscode-button-background, #0e639c);
+  cursor: pointer;
+}
+
+.volume-value {
+  flex: none;
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.number-select {
+  flex: none;
+  padding: 2px 4px;
+  color: var(--vscode-dropdown-foreground, inherit);
+  background: var(--vscode-dropdown-background, rgba(128, 128, 128, 0.2));
+  border: 1px solid var(--vscode-dropdown-border, rgba(128, 128, 128, 0.4));
+  border-radius: 3px;
+  font: inherit;
+  cursor: pointer;
+}
+
 #settingsMenu .menu-link {
   display: block;
   width: 100%;

@@ -58,6 +58,31 @@ async function setOfficeFeature(key: string, on: boolean): Promise<void> {
   await config.update(key, on, target);
 }
 
+/** Number settings the office changes itself: setting name under pixelOffice → [default, min, max]. */
+const OFFICE_NUMBERS: Record<string, [number, number, number]> = {
+  volume: [70, 0, 100],
+  leadWaitMinutes: [5, 0, 60],
+};
+
+function officeNumbers(): Record<string, number> {
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  return Object.fromEntries(
+    Object.entries(OFFICE_NUMBERS).map(([key, [def, min, max]]) => {
+      const v = Number(config.get<number>(key, def));
+      return [key, Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : def];
+    }),
+  );
+}
+
+async function setOfficeNumber(key: string, value: number): Promise<void> {
+  const spec = OFFICE_NUMBERS[key];
+  if (!spec || !Number.isFinite(value)) return;
+  const config = vscode.workspace.getConfiguration('pixelOffice');
+  const inspect = config.inspect<number>(key);
+  const target = inspect?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+  await config.update(key, Math.max(spec[1], Math.min(spec[2], Math.round(value))), target);
+}
+
 const ORIENTATIONS = ['auto', 'wide', 'stacked'] as const;
 type OfficeOrientation = (typeof ORIENTATIONS)[number];
 
@@ -173,7 +198,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       manager.onChat((u) => this.post({ type: 'chat', ...u })),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.postInit()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (['officeName', 'orientation', ...Object.keys(FEATURES)].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
+        if (['officeName', 'orientation', ...Object.keys(FEATURES), ...Object.keys(OFFICE_NUMBERS)].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
         if (['agentRoster', 'departments', 'departmentOverrides'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postRoster();
         if (e.affectsConfiguration('pixelOffice.layout') || e.affectsConfiguration('pixelOffice.leadTable')) this.rerender();
       }),
@@ -257,6 +282,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
       type: 'init',
       folders: (vscode.workspace.workspaceFolders ?? []).map((f) => ({ name: f.name, path: f.uri.fsPath })),
       features: officeFeatures(),
+      numbers: officeNumbers(),
       orientation: officeOrientation(),
       hooks: hooksInstalled(this.context.extensionUri),
       palettes: PALETTE_COUNT,
@@ -344,6 +370,9 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
             }
           }
         }
+        break;
+      case 'setNumber':
+        await setOfficeNumber(String(m.key), Number(m.value));
         break;
       case 'setSound':
         await vscode.workspace

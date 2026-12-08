@@ -482,6 +482,8 @@
     showExternalSessions: true,
     approveFromOffice: false,
   };
+  /** Number settings (pixelOffice.<key>), sent with 'init': volume 0-100, minutes a lead waits at its desk for work. */
+  const numbers = { volume: 70, leadWaitMinutes: 5 };
   let agents = [];
   let roster = []; // custom agents from .claude/agents: [{ name, label, description, scope, folder, dept }]
   let departments = []; // [{ id, name, color, members }], one per desk column, left to right
@@ -818,6 +820,53 @@
     }
   }
 
+  /**
+   * Lead waiting for work: the end time is kept (as wall-clock time) in the webview state, so a
+   * reload of the office does not send a waiting lead off to the lounge early.
+   */
+  const leadWaits = saved.leadWait && typeof saved.leadWait === 'object' ? saved.leadWait : {};
+  function saveLeadWaits() {
+    const wall = Date.now();
+    for (const [id, until] of Object.entries(leadWaits)) if (!(until > wall)) delete leadWaits[id];
+    vscode.setState({ ...(vscode.getState() || {}), leadWait: leadWaits });
+  }
+  function startLeadWait(actor, t) {
+    const ms = Math.max(TO_LOUNGE_AFTER, numbers.leadWaitMinutes * 60_000);
+    actor.awaitUntil = t + ms;
+    actor.nextNudgeAt = t + rand(20_000, 35_000);
+    actor.nudges = 0;
+    if (ms > TO_LOUNGE_AFTER) {
+      leadWaits[actor.id] = Date.now() + ms;
+      saveLeadWaits();
+    }
+  }
+  function endLeadWait(actor) {
+    actor.awaitUntil = 0;
+    if (actor.id in leadWaits) {
+      delete leadWaits[actor.id];
+      saveLeadWaits();
+    }
+  }
+  /** After a reload: a lead that was still waiting for work goes back to waiting at its desk. */
+  function resumeLeadWait(actor) {
+    const left = (leadWaits[actor.id] || 0) - Date.now();
+    if (left <= 0 || actor.desk == null) return false;
+    actor.awaitUntil = now() + left;
+    actor.nextNudgeAt = now() + rand(8000, 20_000);
+    actor.nudges = 1;
+    return true;
+  }
+  /** Off to a coffee machine (the bar first) for a break. False when both are taken. */
+  function coffeeBreak(actor) {
+    const free = LOUNGE.map((_, i) => i).filter((i) => LOUNGE[i].act === 'coffee' && loungeOwner[i] == null);
+    if (!free.length) return false;
+    const bar = free.filter((i) => LOUNGE[i].machine === 'bar');
+    claimSpot(actor, (bar.length ? bar : free)[Math.floor(Math.random() * (bar.length || free.length))]);
+    actor.go({ kind: 'lounge' }, STROLL_SPEED);
+    say(actor, 'Coffee break ☕', 'reply');
+    return true;
+  }
+
   function think(actor, t) {
     if (actor.leaving) {
       // A lead going home: after the wave, get up and walk out of the exit.
@@ -834,8 +883,12 @@
       if ((status === 'idle' || status === 'starting') && BUSY.has(actor.lastStatus)) {
         actor.waveUntil = t + 1600;
         actor.doneUntil = t + DONE_BUBBLE_MS;
-        if (isLead(actor)) say(actor, pickLine(DONE_LINES, actor), 'done');
+        if (isLead(actor)) {
+          say(actor, pickLine(DONE_LINES, actor), 'done');
+          startLeadWait(actor, t);
+        }
       }
+      if (BUSY.has(status) && actor.awaitUntil) endLeadWait(actor); // more work came in
       if (isLead(actor) && status === 'permission') {
         const ap = actor.view && actor.view.approval;
         say(actor, ap ? `May I use ${ap.tool}${ap.detail ? ': ' + trunc(ap.detail, 40) : ''}?` : 'I need your approval!', 'alert');
@@ -860,6 +913,23 @@
     if (actor.errand || (actor.chores.length && actor.mode !== 'walk')) {
       if (runErrand(actor, t, true)) return;
       goal = actor.goal ? actor.goal.kind : null;
+    }
+
+    // A lead that just finished stays at its desk a while, waving for more work; then a coffee break.
+    if (actor.awaitUntil) {
+      if (t < actor.awaitUntil && actor.desk != null) {
+        if (goal !== 'desk') {
+          releaseLounge(actor);
+          actor.go({ kind: 'desk' }, STROLL_SPEED);
+        } else if (actor.mode === 'desk' && t >= actor.nextNudgeAt) {
+          actor.nextNudgeAt = t + rand(50_000, 80_000);
+          actor.waveUntil = t + 2200;
+          say(actor, WAIT_LINES[actor.nudges++ % WAIT_LINES.length], 'reply');
+        }
+        return;
+      }
+      endLeadWait(actor);
+      if (actor.mode === 'desk' && coffeeBreak(actor)) return;
     }
 
     // Waiting for a call: relax in the lounge, now and then grab a coffee, a snack, a game.
@@ -1210,6 +1280,7 @@
         if (firstSync || (w.isRoster && now() - bootAt < 4000)) {
           // Reload: put everyone where they belong without a parade.
           if (actor.wantsDesk && actor.desk != null) actor.placeAtDesk();
+          else if (!w.isSub && !w.isRoster && resumeLeadWait(actor)) actor.placeAtDesk();
           else if (claimLounge(actor, null) != null) actor.placeInLounge(actor.lounge);
           else if (actor.desk != null) actor.placeAtDesk();
           for (const e of w.view.events || []) actor.lastEventAt = Math.max(actor.lastEventAt, e.at);
@@ -3378,6 +3449,7 @@
         <div class="tip-sub">${v.agentType ? 'Agent: ' + escapeHtml(v.agentType) + ' · ' : ''}${escapeHtml(v.folder)}${v.external ? ' · external session' : ''} · ${where}</div>
         ${modelLine}
         <div class="tip-status ${v.status}">${escapeHtml(v.label)}${v.detail ? ' · ' + escapeHtml(v.detail) : ''}</div>
+        ${waitLine(actor)}
         ${testLine}
         ${contextBar(v)}
         ${teamLine}
@@ -3386,6 +3458,15 @@
     }
     tip.innerHTML = html;
     placeTip(e);
+  }
+
+  /** "Waiting for more work · coffee break in 4 min" while a lead waits at its desk. */
+  function waitLine(actor) {
+    if (!actor.awaitUntil || BUSY.has(actor.view ? actor.view.status : '')) return '';
+    const left = actor.awaitUntil - now();
+    if (left <= TO_LOUNGE_AFTER) return '';
+    const mins = Math.ceil(left / 60_000);
+    return `<div class="tip-sub">☕ Waiting for more work · coffee break in ${left < 60_000 ? Math.ceil(left / 1000) + ' s' : mins + ' min'}</div>`;
   }
 
   canvas.addEventListener('mousedown', (e) => {
@@ -3480,6 +3561,8 @@
   // ------------------------------------------------------------------ speech bubbles
 
   const DONE_LINES = ["I'm done ✓", 'All done!', 'Done. Your turn!', 'Finished ✓'];
+  /** A lead waiting at its desk for more work, waving now and then. */
+  const WAIT_LINES = ['Got more work for me?', 'Ready for the next task!', 'Anything else? 👋', "I'm free, send me work!"];
   const SPEECH_BORDER = { you: '#4f86f7', call: '#f2c14e', reply: '#7fb2ff', report: '#7fb2ff', done: '#36b979', alert: '#f2a33c', fail: '#e5584f', bye: '#36b979' };
 
   /** The same line for the same agent, but varied across agents and turns. */
@@ -3630,14 +3713,25 @@
   // ------------------------------------------------------------------ sound
 
   let audio = null;
+  let master = null; // every sound goes through this gain: the volume setting
   function audioCtx() {
     try {
       audio = audio || new AudioContext();
       if (audio.state === 'suspended') audio.resume().catch(() => {});
+      if (!master) {
+        master = audio.createGain();
+        master.gain.value = volumeGain();
+        master.connect(audio.destination);
+      }
       return audio;
     } catch {
       return null; // audio unavailable
     }
+  }
+  /** Volume 0-100 on a curve that sounds even; 70 is the original loudness, 100 about twice as loud. */
+  const volumeGain = () => 2 * (numbers.volume / 100) ** 2;
+  function applyVolume() {
+    if (master && audio) master.gain.setTargetAtTime(volumeGain(), audio.currentTime, 0.03);
   }
   // Webviews may start audio suspended until the user interacts.
   document.addEventListener('pointerdown', () => {
@@ -3680,7 +3774,7 @@
     const ac = audioCtx();
     if (!ac) return;
     const t0 = ac.currentTime + 0.01;
-    for (const [f, at, len, type, gain, glide] of TONES[kind]) note(ac, ac.destination, f, t0 + at, len, type, gain, glide);
+    for (const [f, at, len, type, gain, glide] of TONES[kind]) note(ac, master, f, t0 + at, len, type, gain, glide);
   }
 
   /**
@@ -3710,7 +3804,7 @@
       this.out = ac.createGain();
       this.out.gain.setValueAtTime(0.0001, ac.currentTime);
       this.out.gain.exponentialRampToValueAtTime(0.55, ac.currentTime + 2);
-      this.out.connect(filter).connect(ac.destination);
+      this.out.connect(filter).connect(master);
       this.nextAt = ac.currentTime + 0.1;
       this.timer = setInterval(() => this.schedule(), 250);
       this.schedule();
@@ -3769,7 +3863,7 @@
         g.gain.setValueAtTime(0.0001, t0 + i * 0.12);
         g.gain.exponentialRampToValueAtTime(kind === 'attention' ? 0.06 : 0.03, t0 + i * 0.12 + 0.01);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.12 + 0.11);
-        o.connect(g).connect(audio.destination);
+        o.connect(g).connect(master);
         o.start(t0 + i * 0.12);
         o.stop(t0 + i * 0.12 + 0.12);
       });
@@ -3804,9 +3898,12 @@
       : '<path d="M11 5.5c1 .7 1.5 1.6 1.5 2.5s-.5 1.8-1.5 2.5M12.5 3.5c1.7 1.2 2.5 2.8 2.5 4.5s-.8 3.3-2.5 4.5" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round"/>') +
     '</svg>';
   function renderSound() {
-    soundBtn.innerHTML = SPEAKER(features.muted);
-    soundBtn.classList.toggle('off', features.muted);
-    soundBtn.title = features.muted ? 'Sounds muted. Click to unmute' : 'Mute all sounds';
+    const silent = features.muted || numbers.volume === 0;
+    soundBtn.innerHTML = SPEAKER(silent);
+    soundBtn.classList.toggle('off', silent);
+    soundBtn.title = features.muted
+      ? 'Sounds muted. Click to unmute'
+      : `Mute all sounds (volume ${numbers.volume}%; scroll here to change)`;
     soundBtn.setAttribute('aria-label', soundBtn.title);
     soundBtn.setAttribute('aria-pressed', String(features.muted));
   }
@@ -3815,16 +3912,51 @@
     if (!features.muted) chime('done');
   };
 
+  /** Change the volume here at once; save it to the VS Code settings once it settles. */
+  let volumeSaveTimer = 0;
+  let volumeChangedAt = -1e9;
+  function setVolume(v, preview) {
+    numbers.volume = Math.max(0, Math.min(100, Math.round(v)));
+    volumeChangedAt = now();
+    applyVolume();
+    renderSound();
+    const out = settingsMenu && settingsMenu.querySelector('.volume-value');
+    if (out) out.textContent = numbers.volume + '%';
+    clearTimeout(volumeSaveTimer);
+    volumeSaveTimer = setTimeout(() => vscode.postMessage({ type: 'setNumber', key: 'volume', value: numbers.volume }), 400);
+    if (preview && !features.muted) previewVolume();
+  }
+  let lastPreview = 0;
+  function previewVolume() {
+    const t = now();
+    if (t - lastPreview < 180) return;
+    lastPreview = t;
+    const ac = audioCtx();
+    if (ac) note(ac, master, 880, ac.currentTime + 0.01, 0.09, 'sine', 0.05);
+  }
+  // Scroll over the speaker: volume up or down in steps of 5.
+  soundBtn.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      if (features.muted) setFeature('muted', false);
+      setVolume(numbers.volume + (e.deltaY < 0 ? 5 : -5), true);
+    },
+    { passive: false },
+  );
+
   // ------------------------------------------------------------------ settings menu
 
   const FEATURE_ITEMS = [
     { section: 'Sound' },
+    { key: 'volume', kind: 'volume', name: 'Volume', desc: 'Chimes, tones and music' },
     { key: 'sound', name: 'Chime when an agent needs you', desc: 'Approvals, questions and finished turns' },
     { key: 'actionTones', name: 'Action tones', desc: 'Calls, reports, commits, pushes and test results' },
     { key: 'music', name: 'Background music', desc: 'A quiet lo-fi loop' },
     { section: 'Office' },
     { key: 'speechBubbles', name: 'Speech bubbles', desc: '“Hey devops agent, I need you!”, “I’m done ✓”…' },
     { key: 'leadTable', name: 'Leads table', desc: 'Session leads sit together at their own table' },
+    { key: 'leadWaitMinutes', kind: 'leadWait', name: 'Lead waits for more work', desc: 'Stays at the desk after finishing, then takes a coffee break' },
     { key: 'dayNight', name: 'Day and night', desc: 'Sky and lights follow your clock' },
     { key: 'effects', name: 'Paper planes and rockets', desc: 'Calls, reports and pushes fly across the office' },
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
@@ -3847,10 +3979,22 @@
     updateMusic();
     if (!features.speechBubbles) for (const a of actors.values()) (a.speech = null), (a.speechQueue.length = 0);
     if (!features.effects) planes.length = 0;
-    if (settingsMenu && !settingsMenu.hidden) renderSettingsMenu();
+    applyVolume();
+    if (settingsMenu && !settingsMenu.hidden) {
+      // Rebuild only for a real change: rebuilding under a dragged volume slider would drop the drag.
+      if (menuSig() !== renderedMenuSig) renderSettingsMenu();
+      else {
+        const slider = settingsMenu.querySelector('.volume-slider');
+        if (slider && document.activeElement !== slider) slider.value = String(numbers.volume);
+        const out = settingsMenu.querySelector('.volume-value');
+        if (out) out.textContent = numbers.volume + '%';
+      }
+    }
   }
-
+  const menuSig = () => JSON.stringify(features) + '|' + numbers.leadWaitMinutes;
+  let renderedMenuSig = '';
   function renderSettingsMenu() {
+    renderedMenuSig = menuSig();
     settingsMenu.innerHTML = '<div class="menu-title">Pixel HQ</div>';
     for (const item of FEATURE_ITEMS) {
       if (item.section) {
@@ -3858,6 +4002,10 @@
         h.className = 'menu-section';
         h.textContent = item.section + (item.section === 'Sound' && features.muted ? ' · muted' : '');
         settingsMenu.appendChild(h);
+        continue;
+      }
+      if (item.kind) {
+        settingsMenu.appendChild(numberRow(item));
         continue;
       }
       const on = !!features[item.key];
@@ -3887,6 +4035,52 @@
       vscode.postMessage({ type: 'openSettings' });
     };
     settingsMenu.appendChild(all);
+  }
+
+  const LEAD_WAITS = [0, 1, 2, 5, 10, 15, 30];
+
+  /** A settings row with a slider (volume) or a choice of minutes (lead wait) instead of a switch. */
+  function numberRow(item) {
+    const row = document.createElement('div');
+    row.className = 'feature-row number-row' + (item.kind === 'volume' && features.muted ? ' dim' : '');
+    row.dataset.key = item.key;
+    const text = `<div class="feature-text"><div class="feature-name">${escapeHtml(item.name)}</div><div class="feature-desc">${escapeHtml(item.desc)}</div></div>`;
+    if (item.kind === 'volume') {
+      row.classList.add('volume-row');
+      row.innerHTML =
+        text +
+        `<input type="range" class="volume-slider" min="0" max="100" step="5" value="${numbers.volume}" aria-label="Volume" tabindex="0"><span class="volume-value">${numbers.volume}%</span>`;
+      const slider = row.querySelector('input');
+      slider.addEventListener('input', () => {
+        if (features.muted) {
+          // Moving the slider unmutes, without rebuilding the menu under the drag.
+          features.muted = false;
+          renderedMenuSig = menuSig();
+          updateMusic();
+          vscode.postMessage({ type: 'setFeature', key: 'muted', on: false });
+          settingsMenu.querySelectorAll('.feature-row.dim').forEach((r) => r.classList.remove('dim'));
+          const head = [...settingsMenu.querySelectorAll('.menu-section')].find((h) => h.textContent.startsWith('Sound'));
+          if (head) head.textContent = 'Sound';
+        }
+        setVolume(Number(slider.value), true);
+      });
+      slider.addEventListener('click', (e) => e.stopPropagation());
+    } else {
+      const cur = numbers.leadWaitMinutes;
+      const opts = LEAD_WAITS.includes(cur) ? LEAD_WAITS : [...LEAD_WAITS, cur].sort((a, b) => a - b);
+      row.innerHTML =
+        text +
+        `<select class="number-select" aria-label="${escapeHtml(item.name)}">${opts
+          .map((m) => `<option value="${m}"${m === cur ? ' selected' : ''}>${m === 0 ? 'Off' : m + ' min'}</option>`)
+          .join('')}</select>`;
+      const sel = row.querySelector('select');
+      sel.addEventListener('click', (e) => e.stopPropagation());
+      sel.addEventListener('change', () => {
+        numbers.leadWaitMinutes = Number(sel.value);
+        vscode.postMessage({ type: 'setNumber', key: 'leadWaitMinutes', value: numbers.leadWaitMinutes });
+      });
+    }
+    return row;
   }
 
   settingsBtn.onclick = (e) => {
@@ -4736,6 +4930,14 @@
         officeName = String(m.officeName || '');
         Object.assign(features, m.features && typeof m.features === 'object' ? m.features : { sound: m.sound !== false });
         features.leadTable = m.features && 'leadTable' in m.features ? !!m.features.leadTable : LEAD_TABLE;
+        if (m.numbers && typeof m.numbers === 'object') {
+          for (const k of Object.keys(numbers)) {
+            const v = Number(m.numbers[k]);
+            if (!Number.isFinite(v)) continue;
+            if (k === 'volume' && now() - volumeChangedAt < 1500) continue; // the slider is still moving
+            numbers[k] = v;
+          }
+        }
         hooksBtn.hidden = !!m.hooks;
         if (m.orientation) setOrientation(m.orientation);
         applyFeatures();
