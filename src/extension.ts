@@ -1,8 +1,10 @@
 import { randomBytes } from 'crypto';
+import { homedir } from 'os';
 import * as vscode from 'vscode';
 import { AgentManager, PALETTE_COUNT } from './agentManager';
 import { agentLabel, assignDepartments, Department, listAgentDefs } from './agents';
 import { cleanOldDecisions, hooksInstalled, installHooks, uninstallHooks, writeOfficePresence } from './hooks';
+import { OfficeNotifier } from './notify';
 import { AgentView } from './types';
 
 const VIEW_ID = 'pixelOffice.view';
@@ -42,6 +44,7 @@ const FEATURES: Record<string, boolean> = {
   effects: true,
   showExternalSessions: true,
   approveFromOffice: false,
+  pet: true,
 };
 
 function officeFeatures(): Record<string, boolean> {
@@ -241,6 +244,53 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
     return this.panel ? this.panel.visible : !!this.view?.visible;
   }
 
+  get isVisible(): boolean {
+    return this.hostVisible;
+  }
+
+  /** Messages for a page that is still loading: sent once it says it's ready. */
+  private whenReady: unknown[] = [];
+
+  /** Show the office, then send it a message (at once, or when the page has loaded). */
+  private async showAndPost(msg: unknown): Promise<void> {
+    if (this.host && this.ready) {
+      await this.show();
+      this.post(msg);
+      return;
+    }
+    this.whenReady.push(msg);
+    await this.show();
+  }
+
+  showChat(id: string): Promise<void> {
+    return this.showAndPost({ type: 'showChat', id });
+  }
+
+  showReport(): Promise<void> {
+    return this.showAndPost({ type: 'openReport' });
+  }
+
+  recordGif(): Promise<void> {
+    return this.showAndPost({ type: 'recordGif' });
+  }
+
+  /** Save a GIF the office recorded: ask where, then offer to open it. */
+  private async saveGif(base64: string): Promise<void> {
+    if (!base64) return;
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-');
+    const folder = vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file(homedir());
+    const target = await vscode.window.showSaveDialog({
+      defaultUri: vscode.Uri.joinPath(folder, `pixel-hq-${stamp}.gif`),
+      filters: { 'GIF image': ['gif'] },
+      saveLabel: 'Save GIF',
+    });
+    if (!target) return;
+    await vscode.workspace.fs.writeFile(target, Buffer.from(base64, 'base64'));
+    const pick = await vscode.window.showInformationMessage(`Saved ${target.fsPath.split(/[\\/]/).pop()}`, 'Open', 'Show in folder');
+    if (pick === 'Open') await vscode.commands.executeCommand('vscode.open', target);
+    else if (pick === 'Show in folder') await vscode.commands.executeCommand('revealFileInOS', target);
+  }
+
   /** The layout is fixed when the page loads: reload the page to switch. Characters are placed again at once. */
   private rerender(): void {
     const host = this.host;
@@ -406,7 +456,26 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
           this.openLauncherWhenReady = false;
           this.post({ type: 'openLauncher' });
         }
+        for (const msg of this.whenReady.splice(0)) this.post(msg);
         break;
+      case 'getReport':
+        this.post({ type: 'report', ...this.manager.report(typeof m.day === 'string' ? m.day : undefined) });
+        break;
+      case 'saveGif':
+        await this.saveGif(typeof m.data === 'string' ? m.data : '');
+        break;
+      case 'openFileChange': {
+        const file = typeof m.path === 'string' ? m.path : '';
+        if (!file) break;
+        const uri = vscode.Uri.file(file);
+        // The change against git's version when there is one, else just the file.
+        try {
+          await vscode.commands.executeCommand('git.openChange', uri);
+        } catch {
+          await vscode.commands.executeCommand('vscode.open', uri);
+        }
+        break;
+      }
       case 'launch': {
         let folder: string | undefined = typeof m.folder === 'string' && m.folder ? m.folder : undefined;
         if (!folder) {
@@ -657,6 +726,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('pixelOffice.show', () => provider.show()),
     vscode.commands.registerCommand('pixelOffice.openInNewWindow', () => provider.openInNewWindow()),
     vscode.commands.registerCommand('pixelOffice.dock', () => provider.dock()),
+    vscode.commands.registerCommand('pixelOffice.showReport', () => provider.showReport()),
+    vscode.commands.registerCommand('pixelOffice.recordGif', () => provider.recordGif()),
+    new OfficeNotifier(manager, provider),
     vscode.commands.registerCommand('pixelOffice.newAgent', () => provider.openLauncher()),
     vscode.commands.registerCommand('pixelOffice.renameOffice', () => renameOffice()),
     vscode.commands.registerCommand('pixelOffice.changeLayout', () => pickOfficeLayout()),

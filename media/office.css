@@ -1330,3 +1330,257 @@ select {
 #chatWin .chat-note:empty {
   display: none;
 }
+
+/* ---------------------------------------------------------------- task board, receipt, report, GIF */
+
+.task-row {
+  padding: 1px 0;
+  line-height: 1.35;
+}
+
+.task-row.done {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.task-row.active {
+  color: #ffb347;
+}
+
+.task-row.failed {
+  color: #ef6b62;
+}
+
+#agentCard .card-line {
+  margin: 6px 0 2px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+#agentCard .card-receipt {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.1);
+}
+
+#agentCard .receipt-h {
+  margin-bottom: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+#agentCard .receipt-file {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+#agentCard .receipt-file:hover,
+#agentCard .receipt-file:focus-visible {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+#agentCard .receipt-file .fname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+#agentCard .receipt-more {
+  padding: 2px 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.add {
+  color: #4fd97f;
+  white-space: nowrap;
+}
+
+.del {
+  color: #f07178;
+  white-space: nowrap;
+}
+
+/* The daily report: a printed receipt. */
+#report {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+#report[hidden] {
+  display: none;
+}
+
+#report .receipt {
+  display: flex;
+  flex-direction: column;
+  width: min(360px, 100%);
+  max-height: 100%;
+  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+}
+
+#report .receipt-body {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 18px 22px;
+  color: #2b2f3a;
+  background: #fbfaf5;
+  font: 12px/1.5 var(--vscode-editor-font-family, ui-monospace, Consolas, monospace);
+  /* torn paper at the bottom */
+  -webkit-mask: linear-gradient(#000 0 0) top / 100% calc(100% - 8px) no-repeat,
+    conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 12px 8px repeat-x;
+  mask: linear-gradient(#000 0 0) top / 100% calc(100% - 8px) no-repeat,
+    conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 12px 8px repeat-x;
+}
+
+#report .r-head {
+  text-align: center;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#report .r-sub,
+#report .r-foot,
+#report .r-empty {
+  text-align: center;
+  color: #6b7080;
+}
+
+#report .r-foot {
+  font-size: 11px;
+}
+
+#report .r-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+#report .r-nav button {
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: #2b2f3a;
+  font: inherit;
+  cursor: pointer;
+}
+
+#report .r-nav button:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+#report .r-rule {
+  margin: 10px 0;
+  border-top: 1px dashed #9aa0ad;
+}
+
+#report .r-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#report .r-row span:last-child {
+  font-weight: 700;
+  text-align: right;
+}
+
+#report .r-h {
+  margin-bottom: 4px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+#report .r-session {
+  margin-bottom: 6px;
+}
+
+#report .r-name span,
+#report .r-meta {
+  color: #6b7080;
+}
+
+#report .r-meta {
+  font-size: 11px;
+}
+
+#report .r-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* GIF recording */
+#recBtn.on {
+  color: #f14c4c;
+}
+
+#recStatus {
+  position: fixed;
+  top: 44px;
+  left: 50%;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 14px;
+  transform: translateX(-50%);
+  color: #fff;
+  background: rgba(20, 20, 26, 0.88);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  font-size: 12px;
+}
+
+#recStatus[hidden] {
+  display: none;
+}
+
+#recStatus .rec-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f14c4c;
+  animation: rec-blink 1s steps(2) infinite;
+}
+
+#recStatus button {
+  padding: 1px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+@keyframes rec-blink {
+  50% {
+    opacity: 0.2;
+  }
+}

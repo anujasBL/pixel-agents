@@ -1,7 +1,22 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { describeTool, LONG_RUNNING_TOOLS, parseMcpName, QUESTION_TOOLS, short } from './toolInfo';
-import { ActivityView, HookEvent, McpUse, OfficeEvent, RuleLoad, SkillUse, SubagentView, TestRun } from './types';
+import {
+  ActivityView,
+  ChangeReceipt,
+  Delegation,
+  emptyStats,
+  FileChange,
+  HookEvent,
+  McpUse,
+  OfficeEvent,
+  RuleLoad,
+  SkillUse,
+  SubagentView,
+  TestRun,
+  TodoItem,
+  UsageStats,
+} from './types';
 
 const MAX_READ = 8 * 1024 * 1024;
 
@@ -137,6 +152,39 @@ function ruleKind(p: string, declared?: unknown): string {
 /** Subagent transcripts not written for this long are treated as gone. */
 const SUBAGENT_STALE_MS = 5 * 60_000;
 
+const MAX_DELEGATIONS = 12;
+const MAX_TODOS = 40;
+/** A turn longer than this was left open (e.g. the session was closed mid-turn): count no more. */
+const MAX_TURN_MS = 3 * 60 * 60_000;
+
+/** Local calendar day of an epoch ms, e.g. 2026-12-08. */
+export function dayKey(at: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+const lineCount = (s: unknown): number => (typeof s === 'string' && s.length ? s.replace(/\n$/, '').split('\n').length : 0);
+
+/** Lines added and removed by replacing old text with new: lines both share at the start and end don't count. */
+export function editLines(oldText: unknown, newText: unknown): { added: number; removed: number } {
+  const a = typeof oldText === 'string' && oldText.length ? oldText.replace(/\n$/, '').split('\n') : [];
+  const b = typeof newText === 'string' && newText.length ? newText.replace(/\n$/, '').split('\n') : [];
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let end = 0;
+  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  return { added: b.length - start - end, removed: a.length - start - end };
+}
+
+const resultText = (b: any): string =>
+  typeof b?.content === 'string'
+    ? b.content
+    : Array.isArray(b?.content)
+      ? b.content.map((x: any) => (typeof x?.text === 'string' ? x.text : '')).join('\n')
+      : '';
+
+const TODO_STATUS: Record<string, TodoItem['status']> = { pending: 'pending', in_progress: 'active', completed: 'done' };
+
 /**
  * Follows one Claude Code transcript and derives what the agent is doing.
  *
@@ -187,6 +235,21 @@ export class SessionTracker {
   events: OfficeEvent[] = [];
   private knownSkills = new Set<string>();
   private typedCommands = new Map<string, number>();
+
+  /** Claude's to-do list: TodoWrite replaces it, TaskCreate / TaskUpdate change one item. */
+  todos: (TodoItem & { id?: string })[] = [];
+  private tasksCreated = 0;
+  /** Work handed to helpers with the Agent tool. */
+  delegations: Delegation[] = [];
+  /** Files changed in the turn under way, and the receipt of the last finished turn. */
+  private changes = new Map<string, FileChange>();
+  receipt?: ChangeReceipt;
+  /** Usage: in total, and per local day (by when it happened). */
+  readonly stats: UsageStats = emptyStats();
+  readonly daily = new Map<string, UsageStats>();
+  private turnStartAt = 0;
+  /** Token counts per message id: a reply written as several records repeats its usage. */
+  private seenUsage = new Map<string, [number, number, number]>();
 
   constructor(
     public readonly sessionId: string,
@@ -318,20 +381,24 @@ export class SessionTracker {
     if (Array.isArray(c) && c.some((b: any) => b?.type === 'tool_result')) {
       for (const b of c) {
         if (b?.type !== 'tool_result') continue;
+        const tool = this.pending.get(b.tool_use_id);
         this.pending.delete(b.tool_use_id);
         this.onShellResult(b, this.at(_now));
+        if (tool) this.onToolResult(tool, b, this.at(_now));
+        else this.onDelegationResult(b, this.at(_now));
       }
       this.clearAttention();
       this.turnActive = true;
       return;
     }
-    if (o.isMeta || o.isCompactSummary || o.isVisibleInTranscriptOnly) return;
     const text =
       typeof c === 'string'
         ? c
         : Array.isArray(c)
           ? c.filter((b: any) => b?.type === 'text').map((b: any) => b.text ?? '').join('\n')
           : '';
+    if (text.includes('<task-notification>')) this.onTaskNotification(text, this.at(_now));
+    if (o.isMeta || o.isCompactSummary || o.isVisibleInTranscriptOnly) return;
     if (/^\s*\[Request interrupted/.test(text)) {
       this.endTurn();
       return;
@@ -343,12 +410,13 @@ export class SessionTracker {
     }
     // Slash-command echoes (/clear, /model …) don't start a model turn by themselves.
     if (/^\s*<(local-command-|command-name|command-message|bash-input|bash-stdout|bash-stderr)/.test(text)) return;
-    this.startTurn();
+    this.startTurn(this.at(_now));
   }
 
   private onAssistant(o: any, now: number): void {
     const m = o.message ?? {};
     const u = m.usage;
+    const at = this.at(now);
     if (u) {
       const total =
         (u.input_tokens || 0) +
@@ -356,7 +424,9 @@ export class SessionTracker {
         (u.cache_read_input_tokens || 0) +
         (u.output_tokens || 0);
       if (total > 0) this.contextUsed = total;
+      this.countUsage(typeof m.id === 'string' ? m.id : '', u, at);
     }
+    if (!this.turnStartAt && !this.sidechain) this.turnStartAt = at; // joined mid-turn
     if (typeof o.requestedModel === 'string') this.requestedModel = o.requestedModel;
     if (typeof m.model === 'string' && m.model.startsWith('claude')) this.model = m.model;
 
@@ -367,6 +437,7 @@ export class SessionTracker {
     for (const b of content) {
       if (b?.type === 'tool_use' && typeof b.id === 'string') {
         this.pending.set(b.id, { id: b.id, name: String(b.name ?? 'tool'), input: b.input, startedAt: now });
+        this.onToolUse(b.id, String(b.name ?? ''), b.input, at);
         if (b.name === 'Skill' && typeof b.input?.skill === 'string') this.noteSkill(b.input.skill, this.at(now), true);
         if ((b.name === 'Bash' || b.name === 'PowerShell') && typeof b.input?.command === 'string') this.onShellCommand(b.id, b.input.command, this.at(now));
         const mcp = parseMcpName(String(b.name ?? ''));
@@ -414,26 +485,172 @@ export class SessionTracker {
           ? b.content.map((x: any) => (typeof x?.text === 'string' ? x.text : '')).join('\n')
           : '';
     const failed = b.is_error === true || TEST_FAILURE.test(text);
-    if (watch.test) this.test = { state: failed ? 'failed' : 'passed', command: watch.test, at };
+    if (watch.test) {
+      this.test = { state: failed ? 'failed' : 'passed', command: watch.test, at };
+      this.bump(failed ? 'testsFailed' : 'testsPassed', 1, at);
+    }
     if (watch.git && b.is_error !== true) {
       for (const kind of watch.git) {
         const name = kind === 'commit' ? (watch.message ?? 'commit').trim().slice(0, 80) : 'push';
         this.pushEvent({ kind, name, at });
+        this.bump(kind === 'commit' ? 'commits' : 'pushes', 1, at);
       }
     }
   }
 
-  private startTurn(): void {
+  /** Add to a usage counter, in total and for the day it happened. */
+  private bump(key: keyof UsageStats, n: number, at: number): void {
+    if (!n) return;
+    this.stats[key] += n;
+    const day = dayKey(at);
+    let d = this.daily.get(day);
+    if (!d) this.daily.set(day, (d = emptyStats()));
+    d[key] += n;
+  }
+
+  private countUsage(id: string, u: any, at: number): void {
+    const now: [number, number, number] = [
+      (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+      u.output_tokens || 0,
+      u.cache_read_input_tokens || 0,
+    ];
+    const before = (id && this.seenUsage.get(id)) || [0, 0, 0];
+    if (id) this.seenUsage.set(id, [Math.max(before[0], now[0]), Math.max(before[1], now[1]), Math.max(before[2], now[2])]);
+    this.bump('tokensIn', Math.max(0, now[0] - before[0]), at);
+    this.bump('tokensOut', Math.max(0, now[1] - before[1]), at);
+    this.bump('cacheRead', Math.max(0, now[2] - before[2]), at);
+  }
+
+  /** A tool call: count it; note to-do changes and work handed to a helper. */
+  private onToolUse(id: string, name: string, input: any, at: number): void {
+    this.bump('tools', 1, at);
+    if (name === 'TodoWrite' && Array.isArray(input?.todos)) {
+      this.todos = input.todos
+        .filter((t: any) => typeof t?.content === 'string' && t.content.trim())
+        .slice(0, MAX_TODOS)
+        .map((t: any) => ({ text: short(t.content, 90) ?? '', status: TODO_STATUS[t.status] ?? 'pending' }));
+    } else if (name === 'TaskCreate' && typeof input?.subject === 'string' && input.subject.trim()) {
+      this.tasksCreated++;
+      this.todos.push({ id: String(this.tasksCreated), text: short(input.subject, 90) ?? '', status: 'pending' });
+      if (this.todos.length > MAX_TODOS) this.todos.splice(0, this.todos.length - MAX_TODOS);
+    } else if (name === 'TaskUpdate' && input?.taskId != null) {
+      const i = this.todos.findIndex((t) => t.id === String(input.taskId));
+      if (i >= 0) {
+        if (input.status === 'deleted') this.todos.splice(i, 1);
+        else {
+          if (TODO_STATUS[input.status]) this.todos[i].status = TODO_STATUS[input.status];
+          if (typeof input.subject === 'string' && input.subject.trim()) this.todos[i].text = short(input.subject, 90) ?? '';
+        }
+      }
+    } else if ((name === 'Agent' || name === 'Task') && !this.sidechain) {
+      const task = short(input?.description, 80) || short(input?.prompt, 80) || 'A task';
+      const agent = typeof input?.subagent_type === 'string' && input.subagent_type ? input.subagent_type : undefined;
+      this.delegations.push({ id, task, ...(agent ? { agent } : {}), status: 'active', at });
+      if (input?.run_in_background === true) this.background.add(id);
+      if (this.delegations.length > MAX_DELEGATIONS) this.delegations.splice(0, this.delegations.length - MAX_DELEGATIONS);
+    }
+  }
+
+  /** A tool finished: record file changes, and how a helper's task ended. */
+  private onToolResult(tool: PendingTool, b: any, at: number): void {
+    this.onDelegationResult(b, at);
+    if (b.is_error === true) return;
+    const input = tool.input ?? {};
+    const file = typeof input.file_path === 'string' ? input.file_path : typeof input.notebook_path === 'string' ? input.notebook_path : '';
+    if (!file) return;
+    let added = 0;
+    let removed = 0;
+    let created = false;
+    let rewritten = false;
+    if (tool.name === 'Edit') ({ added, removed } = editLines(input.old_string, input.new_string));
+    else if (tool.name === 'MultiEdit' && Array.isArray(input.edits)) {
+      for (const e of input.edits) {
+        const d = editLines(e?.old_string, e?.new_string);
+        added += d.added;
+        removed += d.removed;
+      }
+    } else if (tool.name === 'Write') {
+      added = lineCount(input.content);
+      created = /\bcreated\b/i.test(resultText(b));
+      rewritten = !created;
+    } else if (tool.name !== 'NotebookEdit') return;
+    const prev = this.changes.get(file);
+    if (!prev) this.bump('filesChanged', 1, at);
+    this.bump('linesAdded', added, at);
+    this.bump('linesRemoved', removed, at);
+    this.changes.set(file, {
+      path: file,
+      added: (prev?.added ?? 0) + added,
+      removed: (prev?.removed ?? 0) + removed,
+      ...(created || prev?.created ? { created: true } : {}),
+      ...(rewritten && !prev?.created ? { rewritten: true } : {}),
+    });
+  }
+
+  private onDelegationResult(b: any, at: number): void {
+    const d = this.delegations.find((x) => x.id === b.tool_use_id);
+    if (!d || d.status !== 'active') return;
+    if (this.background.has(d.id) && b.is_error !== true) return; // "launched": it reports back later
+    this.background.delete(d.id);
+    d.status = b.is_error === true ? 'failed' : 'done';
+    d.at = at;
+  }
+
+  /** A background helper reported back: <task-notification> with its tool-use id and status. */
+  private onTaskNotification(text: string, at: number): void {
+    const re = /<task-notification>([\s\S]*?)<\/task-notification>/g;
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      const id = /<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/.exec(m[1])?.[1];
+      const status = /<status>\s*([^<\s]+)\s*<\/status>/.exec(m[1])?.[1] ?? '';
+      const d = id && this.delegations.find((x) => x.id === id);
+      if (!d || !this.background.has(d.id)) continue;
+      if (!/^(completed|failed|killed|stopped|error)$/i.test(status)) continue;
+      this.background.delete(d.id);
+      d.status = /^completed$/i.test(status) ? 'done' : 'failed';
+      d.at = at;
+    }
+  }
+
+  private startTurn(at: number): void {
     this.turnActive = true;
     this.hadTurn = true;
     this.pending.clear();
     this.clearAttention();
+    if (!this.turnStartAt) {
+      this.turnStartAt = at;
+      this.changes.clear();
+    }
   }
 
-  private endTurn(): void {
+  private endTurn(at?: number): void {
     this.turnActive = false;
     this.pending.clear();
     this.clearAttention();
+    // A helper's own transcript also "ends turns": only the session's turns count.
+    if (this.turnStartAt && !this.sidechain) {
+      const end = at ?? (Number.isFinite(this.recordTs) ? this.recordTs : Date.now());
+      this.bump('turns', 1, end);
+      this.bump('workMs', Math.min(MAX_TURN_MS, Math.max(0, end - this.turnStartAt)), end);
+    }
+    this.turnStartAt = 0;
+    if (this.changes.size) {
+      const files = [...this.changes.values()];
+      this.receipt = {
+        at: at ?? (Number.isFinite(this.recordTs) ? this.recordTs : Date.now()),
+        files,
+        added: files.reduce((n, f) => n + f.added, 0),
+        removed: files.reduce((n, f) => n + f.removed, 0),
+      };
+      this.changes.clear();
+    }
+    // Helpers still marked busy when the turn ends were cut off.
+    for (const d of this.delegations) if (d.status === 'active' && !this.pendingBackground(d.id)) d.status = 'done';
+  }
+
+  /** Helpers run in the background report later: they stay on the board as busy. */
+  private readonly background = new Set<string>();
+  private pendingBackground(id: string): boolean {
+    return this.background.has(id);
   }
 
   /**
@@ -451,10 +668,16 @@ export class SessionTracker {
     this.recordTs = Infinity;
     switch (ev.e) {
       case 'UserPromptSubmit':
-        this.startTurn();
+        this.turnActive = true;
+        this.hadTurn = true;
+        this.pending.clear();
+        this.clearAttention();
         break;
       case 'Stop':
-        this.endTurn();
+        // Status only: the turn's last lines may still be on their way into the transcript, so its
+        // receipt and stats are settled when the transcript says the turn ended.
+        this.turnActive = false; // pending tools stay: their results may still be read
+        this.clearAttention();
         break;
       case 'PermissionRequest':
         this.hookAttention = 'permission';

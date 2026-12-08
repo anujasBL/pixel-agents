@@ -132,8 +132,37 @@
       rules: RULES.slice(0, (i * 4) % 14).map((name) => ({ name, kind: name.includes('/') ? 'project' : 'rule', path: '.claude/rules/' + name + '.md', last: Date.now() })),
       events: [],
       mcp: MCP_USE.slice(0, (i + 1) % 5).map((m, k) => ({ ...m, last: Date.now() - k * 1000 })),
+      title: ['Add a printer to the office', 'Wallet transaction log', 'Fix flaky login test', 'Upgrade Angular to v20', 'Write the release notes', 'Tidy the pipelines'][i % 6],
+      todos: i % 3 === 0 ? [
+        { text: 'Read how equipment is drawn', status: 'done' },
+        { text: 'Draw the printer sprite', status: 'done' },
+        { text: 'Add the print errand', status: 'active' },
+        { text: 'Show printed docs in the tooltip', status: 'pending' },
+        { text: 'Update the README', status: 'pending' },
+      ] : [],
+      delegations: i % 3 === 1 ? [
+        { id: 'd1', task: 'Review the fix', agent: 'code-reviewer', status: 'done', at: Date.now() - 60000 },
+        { id: 'd2', task: 'Fetch WI-44177 title and status', status: 'active', at: Date.now() },
+        { id: 'd3', task: 'Security review of log changes', status: 'failed', at: Date.now() },
+      ] : [],
+      receipt: i % 2 === 0 ? { at: Date.now() - 90_000, added: 57, removed: 12, files: [
+        { path: 'D:/Sample Repos/pixel agents/media/office.js', added: 42, removed: 9 },
+        { path: 'D:/Sample Repos/pixel agents/media/sprites.js', added: 11, removed: 3 },
+        { path: 'D:/Sample Repos/pixel agents/docs/printer.md', added: 4, removed: 0, created: true },
+      ] } : undefined,
+      stats: { turns: 3 + i, workMs: (12 + i * 7) * 60000, tokensIn: 120000 * (i + 1), tokensOut: 9000 * (i + 1), cacheRead: 2_400_000, tools: 40 + i * 9, filesChanged: 3 + i, linesAdded: 120, linesRemoved: 30, commits: i % 2, pushes: 0, testsPassed: 1, testsFailed: i % 3 === 2 ? 1 : 0 },
       ...STATES[i % STATES.length],
     };
+  }
+  function fakeReport(day) {
+    const today = new Date();
+    const key = (d) => d.toISOString().slice(0, 10);
+    const days = [0, 1, 2].map((k) => key(new Date(today.getTime() - k * 86400000)));
+    const want = day || days[0];
+    const sessions = fake.agents.map((a) => ({ name: a.name, folder: a.folder, ...a.stats })).filter((_, i) => want === days[0] || i % 2);
+    const total = {};
+    for (const s of sessions) for (const [k, v] of Object.entries(s)) if (typeof v === 'number') total[k] = (total[k] || 0) + v;
+    return { type: 'report', day: want, days, total, sessions };
   }
   window.acquireVsCodeApi = () => ({
     postMessage(m) {
@@ -196,6 +225,19 @@
         setTimeout(() => post({ type: 'chat', id: m.id, reset: true, entries: fakeChat(m.id) }), 150);
       }
       if (m.type === 'closeChat' && fake.chatOpen === m.id) fake.chatOpen = null;
+      if (m.type === 'getReport') setTimeout(() => post(fakeReport(m.day)), 200);
+      if (m.type === 'saveGif') {
+        // Show the GIF the office made, so it can be checked by eye.
+        window.lastGif = m.data;
+        const img = document.createElement('img');
+        img.id = 'gifPreview';
+        img.src = 'data:image/gif;base64,' + m.data;
+        img.style.cssText = 'position:fixed;left:10px;bottom:60px;max-width:45vw;border:2px solid #f14c4c;z-index:30';
+        img.onclick = () => img.remove();
+        document.getElementById('gifPreview')?.remove();
+        document.body.appendChild(img);
+      }
+      if (m.type === 'openFileChange') console.log('[would open the change]', m.path);
       if (m.type === 'setLayout') {
         sessionStorage.setItem('layout', m.layout);
         location.reload();

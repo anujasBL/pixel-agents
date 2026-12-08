@@ -481,6 +481,7 @@
     effects: true,
     showExternalSessions: true,
     approveFromOffice: false,
+    pet: true,
   };
   /** Number settings (pixelOffice.<key>), sent with 'init': volume 0-100, minutes a lead waits at its desk for work. */
   const numbers = { volume: 70, leadWaitMinutes: 5 };
@@ -1307,7 +1308,10 @@
       }
       actor.parentId = next;
       actor.parentName = w.parentName;
-      if (!w.isSub && !w.isRoster) noteTests(actor, w.view);
+      if (!w.isSub && !w.isRoster) {
+        noteTests(actor, w.view);
+        noteReceipt(actor, w.view);
+      }
       if (!w.isSub) {
         queueEvents(actor, w.view);
         noteWork(actor, w.view);
@@ -2805,7 +2809,7 @@
       const rows = printLog.slice(0, 6).map((p) => `<div class="rack-row"><b>${escapeHtml(p.name)}</b> <span>${escapeHtml(p.who)} · ${ago(p.at)}</span></div>`).join('');
       html = `<div class="tip-title">Printer</div>${who ? `<div class="tip-status tool">${who} is printing ${escapeHtml(u.errand.items[0] || '')}</div>` : ''}
         ${rows ? `<div class="tip-sec"><div class="tip-h">Printed</div>${rows}</div>` : '<div class="tip-status idle">Nothing printed yet</div>'}
-        <div class="tip-hint">Agents print the docs they write (.md, .txt…) and keep the copy on their desk</div>`;
+        <div class="tip-hint">Agents print the docs they write (.md, .txt…). Click for today's report</div>`;
     } else if (kind === 'web') {
       html = `<div class="tip-title">Web globe</div>${who ? `<div class="tip-status tool">${who} is browsing ${escapeHtml(u.errand.items[0] || 'the web')}</div>` : '<div class="tip-status idle">Nobody online right now</div>'}
         <div class="tip-hint">Agents come here while they search or browse the web</div>`;
@@ -2816,8 +2820,9 @@
         ${rows ? `<div class="tip-sec"><div class="tip-h">${outbox.parcels.length} commit${outbox.parcels.length === 1 ? '' : 's'} waiting to be pushed</div>${rows}</div>` : '<div class="tip-status idle">Outbox empty</div>'}${last}
         <div class="tip-hint">Each commit is a parcel in this box; a push launches them out of the window</div>`;
     } else {
-      html = `<div class="tip-title">Whiteboard</div>${who ? `<div class="tip-status thinking">${who} is thinking it through</div>` : ''}
-        <div class="tip-hint">After ${Math.round(TUNE.longThinkMs / 1000)} s of thinking an agent works it out here, or paces if the board is taken</div>`;
+      html = `<div class="tip-title">Task board</div>${who ? `<div class="tip-status thinking">${who} is thinking it through</div>` : ''}
+        ${taskBoardTip()}
+        <div class="tip-hint">A sticky note per task: yellow to do, orange under way, green done. After ${Math.round(TUNE.longThinkMs / 1000)} s of thinking an agent works it out here</div>`;
     }
     tip.innerHTML = html;
     placeTip(e);
@@ -2940,6 +2945,8 @@
     skies.forEach((c, i) => wctx.drawImage(c, PANES[i].x, PANES[i].y));
     drawClock(hour);
     drawBoardNotes(t);
+    const notes = RESOURCES.board.notes;
+    if (!notes || t - notes.at >= 45_000) drawTaskBoard(t); // the board is free: it shows the tasks
     drawDepartments();
     drawTvScreen(t);
 
@@ -2971,6 +2978,7 @@
     for (const p of PLANTS) {
       items.push({ y: (p.tile[1] + 1) * T, draw: () => sprite(S.plant(p.kind), p.tile[0] * T + 1, (p.tile[1] + 1) * T - 22) });
     }
+    if (features.pet) items.push({ y: pet.y - 0.5, draw: () => drawPet(t) });
 
     for (const actor of actors.values()) {
       if (actor.mode === 'desk') continue; // drawn by its station
@@ -3003,7 +3011,11 @@
     wctx.clearRect(0, 0, WORLD_W, WORLD_H);
     for (const actor of actors.values()) if (!actor.leaving) drawBubble(actor, t);
     drawPlanes(t);
+    drawConfetti(t, Math.min(0.1, (t - (lastOverlayAt || t)) / 1000));
+    lastOverlayAt = t;
+    drawPetOverlay(t);
   }
+  let lastOverlayAt = 0;
 
   /** Hovering a lead or one of its team: dashed lines tie the team together. */
   let hoverActor = null;
@@ -3165,6 +3177,8 @@
         fg = '#cfd3e6';
       }
       const p = screenOf(wx, wy);
+      // Zoomed in, someone off-screen keeps its tag off-screen too (pill() would pin it to the edge).
+      if (p.x < 0 || p.x > canvas.width || p.y < -fontPx || p.y > canvas.height) continue;
       const text = actor.isSub ? '↳ ' + actor.view.name : actor.view.name;
       const dept = actor.isRoster ? deptById(actor.dept) : null;
       if (anchor === 'lead') {
@@ -3478,7 +3492,9 @@
       const hit = hitTest(wp);
       if (hit && hit.isRoster && !hit.parentId) openLauncher({ agent: hit.view.agentType, folder: hit.view.folder });
       else if (hit) openCard(isLead(hit) ? hit : actors.get(hit.parentId), e);
+      else if (overPet(wp)) petClicked();
       else if (overSign(wp)) vscode.postMessage({ type: 'renameOffice' });
+      else if (overResource(wp) === 'printer') openReport();
       if (!hit) closeCard();
     }
     drag = null;
@@ -3501,8 +3517,11 @@
     signHover = !hit && overSign(wp);
     const plaque = !hit && !signHover ? overPlaque(wp) : null;
     plaqueHover = plaque ? plaque.id : null;
-    canvas.style.cursor = hit || signHover ? 'pointer' : userZoom ? 'grab' : 'default';
+    const catHover = !hit && overPet(wp);
+    const clickable = hit || signHover || catHover || (!plaque && overResource(wp) === 'printer');
+    canvas.style.cursor = clickable ? 'pointer' : userZoom ? 'grab' : 'default';
     if (hit) showTip(hit, e);
+    else if (catHover) showPetTip(e);
     else if (signHover) showSignTip(e);
     else if (plaque) showPlaqueTip(plaque, e);
     else if (overResource(wp)) showResourceTip(overResource(wp), e);
@@ -3602,12 +3621,24 @@
       if (v.test.state === 'passed') {
         say(actor, 'Tests pass ✓', 'done');
         tone('pass');
+        celebrate(actor);
       } else if (v.test.state === 'failed') {
         say(actor, 'Tests failed ✗ Fixing…', 'fail');
         tone('fail');
       }
     }
     actor.testKey = key;
+  }
+
+  /** A turn that changed files ends: the lead reads out its receipt. */
+  function noteReceipt(actor, v) {
+    const r = v.receipt;
+    const key = r ? r.at : 0;
+    if (actor.receiptKey !== undefined && key !== actor.receiptKey && r && Date.now() - r.at < 120_000) {
+      const n = r.files.length;
+      say(actor, `Changed ${n} file${n === 1 ? '' : 's'} · +${r.added} −${r.removed}`, 'report', 1200);
+    }
+    actor.receiptKey = key;
   }
 
   function stepSpeech(actor, t) {
@@ -3970,7 +4001,8 @@
     { key: 'leadTable', name: 'Leads table', desc: 'Session leads sit together at their own table' },
     { key: 'leadWaitMinutes', kind: 'leadWait', name: 'Lead waits for more work', desc: 'Stays at the desk after finishing, then takes a coffee break' },
     { key: 'dayNight', name: 'Day and night', desc: 'Sky and lights follow your clock' },
-    { key: 'effects', name: 'Paper planes and rockets', desc: 'Calls, reports and pushes fly across the office' },
+    { key: 'effects', name: 'Paper planes, rockets and confetti', desc: 'Calls, reports and pushes fly across the office; passing tests get confetti' },
+    { key: 'pet', name: 'Office cat', desc: 'Pixel wanders, naps and cheers when tests pass' },
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
     { section: 'Control' },
     { key: 'approveFromOffice', name: 'Approve from the office', desc: 'Answer permission requests here. While the office is visible, Claude waits up to 30 s for you before asking in the chat. Needs the hooks' },
@@ -4038,6 +4070,15 @@
       };
       settingsMenu.appendChild(b);
     }
+    const rep = document.createElement('button');
+    rep.type = 'button';
+    rep.className = 'menu-link';
+    rep.textContent = "Today's report…";
+    rep.onclick = () => {
+      settingsMenu.hidden = true;
+      openReport();
+    };
+    settingsMenu.appendChild(rep);
     const all = document.createElement('button');
     all.type = 'button';
     all.className = 'menu-link';
@@ -4327,7 +4368,7 @@
     const v = a.view;
     const ap = cardApproval(v);
     const busy = BUSY.has(v.status);
-    const sig = JSON.stringify([v.name, v.status, v.label, v.detail, v.channel, ap && ap.id, features.approveFromOffice]);
+    const sig = JSON.stringify([v.name, v.status, v.label, v.detail, v.channel, ap && ap.id, features.approveFromOffice, v.todos, v.receipt && v.receipt.at, (v.delegations || []).map((d) => d.status)]);
     if (!force && sig === card.sig) return;
     card.sig = sig;
     const waiting = v.status === 'permission' || v.status === 'question';
@@ -4342,6 +4383,7 @@
       const tipText = v.status === 'permission' && !features.approveFromOffice ? ' Or turn on <b>Approve from the office</b> in ⚙ to answer here next time.' : '';
       html += `<div class="card-hint">${v.status === 'question' ? 'It has a question for you.' : 'It needs your approval.'} Answer in ${where}.${tipText}</div>`;
     }
+    html += cardTasks(v) + cardReceipt(v);
     html += `<div class="card-actions"><button type="button" data-act="chat" title="Show the conversation">💬 Chat</button><button type="button" data-act="open"${v.channel === 'none' ? ' disabled title="It runs in a terminal outside Pixel HQ"' : ''}>${OPEN_LABEL[v.channel] || 'Open'}</button>`;
     if (busy && v.channel !== 'none') html += `<button type="button" data-act="stop" title="${v.channel === 'terminal' ? 'Press Esc in its terminal' : 'Opens its chat: press Esc there'}">■ Stop</button>`;
     html += '</div>';
@@ -4353,6 +4395,34 @@
     input.disabled = send.disabled = v.channel === 'none';
     updateCardCountdown();
     if (card.h !== undefined && card.h !== cardEl.offsetHeight) placeCard();
+  }
+
+  /** "📋 2 of 5 done · now: Fix the bug", or the helpers' tasks when there is no to-do list. */
+  function cardTasks(v) {
+    const todos = v.todos || [];
+    if (todos.length) {
+      const done = todos.filter((x) => x.status === 'done').length;
+      const cur = todos.find((x) => x.status === 'active');
+      return `<div class="card-line">📋 ${done} of ${todos.length} tasks done${cur ? ' · now: ' + escapeHtml(trunc(cur.text, 48)) : ''}</div>`;
+    }
+    const busy = (v.delegations || []).filter((d) => d.status === 'active');
+    return busy.length ? `<div class="card-line">📋 ${busy.length} helper${busy.length === 1 ? '' : 's'} at work: ${escapeHtml(trunc(busy.map((d) => d.task).join(', '), 60))}</div>` : '';
+  }
+
+  /** The last turn's receipt: files changed with lines added and removed; a click opens the change. */
+  function cardReceipt(v) {
+    const r = v.receipt;
+    if (!r || !r.files.length) return '';
+    const name = (p) => p.split(/[\\/]/).pop();
+    const rows = r.files
+      .slice(0, 5)
+      .map((f) => {
+        const delta = f.created ? `<span class="add">new +${f.added}</span>` : f.rewritten ? `<span class="add">rewritten</span>` : `<span class="add">+${f.added}</span> <span class="del">−${f.removed}</span>`;
+        return `<button type="button" class="receipt-file" data-act="file" data-path="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}: open the change"><span class="fname">${escapeHtml(name(f.path))}</span>${delta}</button>`;
+      })
+      .join('');
+    const more = r.files.length > 5 ? `<div class="receipt-more">…and ${r.files.length - 5} more</div>` : '';
+    return `<div class="card-receipt"><div class="receipt-h">🧾 Last turn · ${r.files.length} file${r.files.length === 1 ? '' : 's'} · <span class="add">+${r.added}</span> <span class="del">−${r.removed}</span> · ${ago(r.at)}</div>${rows}${more}</div>`;
   }
 
   function refreshCard() {
@@ -4400,6 +4470,10 @@
       }
       if (act === 'stop') {
         vscode.postMessage({ type: 'stop', id: a.id });
+        return;
+      }
+      if (act === 'file') {
+        vscode.postMessage({ type: 'openFileChange', path: b.dataset.path });
         return;
       }
       const ap = a.view.approval;
@@ -4954,6 +5028,18 @@
         if (m.orientation) setOrientation(m.orientation);
         applyFeatures();
         break;
+      case 'showChat':
+        if (m.id) openChat(String(m.id));
+        break;
+      case 'openReport':
+        openReport();
+        break;
+      case 'report':
+        renderReport(m);
+        break;
+      case 'recordGif':
+        startRecording();
+        break;
       case 'agents':
         agents = Array.isArray(m.agents) ? m.agents : [];
         soundForChanges(agents);
@@ -4983,6 +5069,713 @@
     }
   });
 
+  // ------------------------------------------------------------------ celebrations
+
+  /** Confetti over the office: { x, y, vx, vy, c, born, life, w } in world px. */
+  const confetti = [];
+  const CONFETTI_COLORS = ['#ffd166', '#ef476f', '#06d6a0', '#4f86f7', '#a56ee8', '#ffffff', '#f2a33c'];
+
+  /** Tests passed: confetti bursts over the agent, its team cheers, the office cat comes running. */
+  function celebrate(actor) {
+    if (firstSync || !actor) return;
+    const t = now();
+    if (features.effects) {
+      for (let i = 0; i < 80; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.4;
+        const sp = 60 + Math.random() * 90;
+        confetti.push({
+          x: actor.x + (Math.random() - 0.5) * 6,
+          y: actor.y - 26,
+          vx: Math.cos(a) * sp,
+          vy: Math.sin(a) * sp,
+          c: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+          born: t,
+          life: 1800 + Math.random() * 1200,
+          w: Math.random() < 0.6 ? 2 : 3,
+        });
+      }
+    }
+    actor.waveUntil = t + 2400;
+    // Teammates and anyone close by cheer along (a few, not the whole office).
+    const near = [...actors.values()]
+      .filter((a) => a !== actor && !a.leaving && a.alpha > 0.9 && (a.parentId === actor.id || Math.hypot(a.x - actor.x, a.y - actor.y) < 70))
+      .slice(0, 3);
+    const CHEERS = ['Nice! 🎉', 'All green!', 'Woohoo!', 'Ship it! 🚀'];
+    near.forEach((a, i) => {
+      a.waveUntil = t + 2000 + i * 200;
+      say(a, CHEERS[(i + (actor.id.length % CHEERS.length)) % CHEERS.length], 'done', 500 + i * 400);
+    });
+    petCheer(actor);
+  }
+
+  function drawConfetti(t, dt) {
+    for (let i = confetti.length - 1; i >= 0; i--) {
+      const p = confetti[i];
+      const age = t - p.born;
+      if (age > p.life) {
+        confetti.splice(i, 1);
+        continue;
+      }
+      p.vy += 140 * dt; // gravity
+      p.vx *= 1 - 1.2 * dt; // air
+      p.x += p.vx * dt + Math.sin((age + i * 90) / 120) * 0.25; // flutter
+      p.y += p.vy * dt;
+      const fade = age > p.life - 400 ? (p.life - age) / 400 : 1;
+      wctx.globalAlpha = Math.max(0, fade);
+      wctx.fillStyle = p.c;
+      const flip = Math.floor((age + i * 37) / 90) % 2;
+      wctx.fillRect(Math.round(p.x), Math.round(p.y), flip ? p.w : 2, flip ? 2 : p.w);
+    }
+    wctx.globalAlpha = 1;
+  }
+
+  // ------------------------------------------------------------------ office cat
+
+  /** Pixel art for the cat, facing right: o fur, d stripes, w white, e eye, n nose. */
+  const CAT_ART = {
+    walkA: ['.........o.o', '.........ooo', 'd........oen', '.d.oododoooo', '..ooooooooo.', '..owoooooow.', '..o..o..o..o'],
+    walkB: ['.........o.o', '.........ooo', '.d.......oen', 'd..oododoooo', '..ooooooooo.', '..owoooooow.', '...o.o..o.o.'],
+    sit: ['......o.o...', '......ooo...', '......oen...', '.....oooo...', '....ooowo...', 'dd.oooowo...', '.ddd.oo.o...'],
+    sleep: ['............', '............', '............', '....oodoo...', '..ooooooooo.', '.ooooooooodo', '..dddwooooo.'],
+    hop: ['.........o.o', '.........ooo', '.d.......oen', 'd..oododoooo', '..ooooooooo.', '..owoooooow.', '.o.......o..'],
+  };
+  const CAT_COLORS = { o: '#e2943c', d: '#b5651d', w: '#f7efe3', e: '#2b2f3a', n: '#f28b9b' };
+  const catSprites = {};
+  function catSprite(pose, left) {
+    const key = pose + (left ? 'L' : 'R');
+    if (catSprites[key]) return catSprites[key];
+    const rows = CAT_ART[pose];
+    const c = document.createElement('canvas');
+    c.width = 12;
+    c.height = rows.length;
+    const g = c.getContext('2d');
+    rows.forEach((row, y) => {
+      [...row].forEach((ch, x) => {
+        if (!CAT_COLORS[ch]) return;
+        g.fillStyle = CAT_COLORS[ch];
+        g.fillRect(left ? 11 - x : x, y, 1, 1);
+      });
+    });
+    return (catSprites[key] = c);
+  }
+
+  const walkable = [];
+  for (let y = 3; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (!blocked[y][x]) walkable.push([x, y]);
+  /** Where the cat likes to nap: by the sofas, the coffee table and the lead table. */
+  const NAP_SPOTS = [[24 + SH_L, 5], [28 + SH_L, 5], [24 + SH_L, 7], [28 + SH_L, 7], [PART_X + 1, ROWS - 2], [2, ROWS - 2]].filter(
+    ([x, y]) => y < ROWS && x < COLS && !blocked[y][x],
+  );
+  const PET_SPEED = 20;
+  const pet = {
+    tile: (NAP_SPOTS[0] || walkable[0]).slice(),
+    x: 0,
+    y: 0,
+    path: [],
+    dir: 'right',
+    mode: 'sleep', // walk | sit | sleep | cheer
+    until: now() + rand(8000, 20_000),
+    speed: PET_SPEED,
+    walked: 0,
+    heartUntil: 0,
+    meowUntil: 0,
+    goal: null, // { kind: 'visit' | 'nap' | 'cheer', actor }
+  };
+  Object.assign(pet, tileFeet(pet.tile[0], pet.tile[1]));
+
+  function petGo(tile, goal, speed) {
+    pet.path = findPath(pet.tile, tile).map(([x, y]) => ({ ...tileFeet(x, y), tile: [x, y] }));
+    pet.goal = goal;
+    pet.speed = speed || PET_SPEED;
+    pet.mode = pet.path.length ? 'walk' : 'sit';
+    if (!pet.path.length) petArrive(now());
+  }
+
+  /** A free tile beside an actor, for the cat to sit at. */
+  function tileBeside(actor) {
+    const [ax, ay] = actor.tile;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1]]) {
+      const x = ax + dx, y = ay + dy;
+      if (y >= 3 && y < ROWS && x >= 0 && x < COLS && !blocked[y][x]) return [x, y];
+    }
+    return null;
+  }
+
+  function petArrive(t) {
+    const g = pet.goal;
+    pet.goal = null;
+    if (g && g.kind === 'cheer') {
+      pet.mode = 'cheer';
+      pet.until = t + 3200;
+      pet.heartUntil = t + 3200;
+      if (g.actor) pet.dir = g.actor.x < pet.x ? 'left' : 'right';
+      return;
+    }
+    if (g && g.kind === 'nap') {
+      pet.mode = 'sleep';
+      pet.until = t + rand(25_000, 50_000);
+      return;
+    }
+    pet.mode = 'sit';
+    pet.until = t + rand(4000, 11_000);
+    if (g && g.kind === 'visit' && g.actor && !g.actor.leaving) {
+      pet.dir = g.actor.x < pet.x ? 'left' : 'right';
+      if (Math.random() < 0.5) pet.heartUntil = t + 1800;
+    }
+  }
+
+  function petCheer(actor) {
+    if (!features.pet) return;
+    const tile = tileBeside(actor);
+    if (tile) petGo(tile, { kind: 'cheer', actor }, 55);
+  }
+
+  function petStep(t, dt) {
+    if (!features.pet) return;
+    if (pet.mode === 'walk') {
+      const wp = pet.path[0];
+      if (!wp) return petArrive(t);
+      const dx = wp.x - pet.x;
+      const dy = wp.y - pet.y;
+      const dist = Math.hypot(dx, dy);
+      const step = pet.speed * dt;
+      if (Math.abs(dx) > 0.5) pet.dir = dx > 0 ? 'right' : 'left';
+      if (dist <= step) {
+        pet.x = wp.x;
+        pet.y = wp.y;
+        pet.tile = wp.tile.slice();
+        pet.path.shift();
+      } else {
+        pet.x += (dx / dist) * step;
+        pet.y += (dy / dist) * step;
+      }
+      pet.walked += Math.min(step, dist);
+      return;
+    }
+    if (t < pet.until) return;
+    // Next: visit someone, take a nap, or wander.
+    const people = [...actors.values()].filter((a) => !a.leaving && a.alpha > 0.9 && a.mode !== 'walk');
+    const r = Math.random();
+    if (r < 0.35 && people.length) {
+      const who = people[Math.floor(Math.random() * people.length)];
+      const tile = tileBeside(who);
+      if (tile) return petGo(tile, { kind: 'visit', actor: who });
+    }
+    if (r < 0.6 && NAP_SPOTS.length) return petGo(NAP_SPOTS[Math.floor(Math.random() * NAP_SPOTS.length)], { kind: 'nap' });
+    petGo(walkable[Math.floor(Math.random() * walkable.length)], null);
+  }
+
+  function drawPet(t) {
+    let pose = 'sit';
+    let bob = 0;
+    if (pet.mode === 'walk') pose = Math.floor(pet.walked / 4) % 2 ? 'walkA' : 'walkB';
+    else if (pet.mode === 'sleep') pose = 'sleep';
+    else if (pet.mode === 'cheer') {
+      const k = Math.floor(t / 180) % 4;
+      pose = k < 2 ? 'hop' : 'sit';
+      bob = k === 0 ? 3 : k === 1 ? 2 : 0;
+    }
+    wctx.fillStyle = 'rgba(0,0,0,0.2)';
+    wctx.fillRect(Math.round(pet.x) - 4, Math.round(pet.y) - 1, 9, 1);
+    wctx.drawImage(catSprite(pose, pet.dir === 'left'), Math.round(pet.x) - 6, Math.round(pet.y) - 7 - bob);
+    // Tail swish while sitting.
+    if (pose === 'sit' && Math.floor(t / 500) % 3 === 0) {
+      wctx.fillStyle = CAT_COLORS.d;
+      wctx.fillRect(Math.round(pet.x) + (pet.dir === 'left' ? 5 : -6), Math.round(pet.y) - 3, 1, 1);
+    }
+  }
+
+  /** Hearts, "z z" and "meow" above the cat (second pass, over the furniture). */
+  function drawPetOverlay(t) {
+    if (!features.pet) return;
+    const x = Math.round(pet.x);
+    const y = Math.round(pet.y) - 10;
+    if (pet.mode === 'sleep') {
+      const k = (t % 2400) / 2400;
+      wctx.fillStyle = `rgba(220,230,255,${0.9 - k * 0.7})`;
+      const zx = x + 3 + Math.round(k * 4);
+      const zy = y - Math.round(k * 7);
+      wctx.fillRect(zx, zy, 3, 1);
+      wctx.fillRect(zx + 1, zy + 1, 1, 1);
+      wctx.fillRect(zx, zy + 2, 3, 1);
+    }
+    if (t < pet.heartUntil) {
+      const k = 1 - (pet.heartUntil - t) / 1800;
+      const hy = y - 2 - Math.round((k % 1) * 6);
+      wctx.fillStyle = '#ef476f';
+      for (const [dx, dy] of [[0, 0], [2, 0], [-1, 1], [0, 1], [1, 1], [2, 1], [3, 1], [0, 2], [1, 2], [2, 2], [1, 3]]) wctx.fillRect(x - 1 + dx, hy + dy, 1, 1);
+    }
+  }
+
+  function overPet(wp) {
+    return features.pet && wp.x >= pet.x - 7 && wp.x <= pet.x + 7 && wp.y >= pet.y - 10 && wp.y <= pet.y + 1;
+  }
+
+  function petClicked() {
+    const t = now();
+    pet.heartUntil = t + 1800;
+    pet.meowUntil = t + 1500;
+    if (pet.mode !== 'walk') {
+      pet.mode = 'sit';
+      pet.until = t + 6000;
+    }
+    if (!features.muted && features.actionTones) {
+      const ac = audioCtx();
+      if (ac) {
+        note(ac, master, 700, ac.currentTime + 0.01, 0.12, 'sine', 0.04, 950);
+        note(ac, master, 950, ac.currentTime + 0.13, 0.22, 'sine', 0.035, 560);
+      }
+    }
+  }
+
+  function showPetTip(e) {
+    const doing = { walk: 'on the prowl', sit: 'keeping an eye on things', sleep: 'napping', cheer: 'celebrating 🎉' }[pet.mode];
+    tip.innerHTML = `<div class="tip-title">🐈 Pixel, the office cat</div><div class="tip-sub">${doing}</div><div class="tip-hint">Visits the team, naps by the sofas and cheers when tests pass. Click to pet</div>`;
+    placeTip(e);
+  }
+
+  // ------------------------------------------------------------------ task board
+
+  const TODO_COLOR = { done: '#7fd38f', active: '#ffb347', pending: '#fff0a0', failed: '#ef6b62' };
+
+  /** What each lead is working on: its to-do list, else the tasks it handed to helpers. */
+  function boardColumns() {
+    const cols = [];
+    for (const a of actors.values()) {
+      if (a.leaving || !isLead(a) || !a.view) continue;
+      const v = a.view;
+      const items = (v.todos && v.todos.length ? v.todos : (v.delegations || []).map((d) => ({ text: d.task, status: d.status === 'failed' ? 'failed' : d.status })));
+      if (!items.length) continue;
+      cols.push({ actor: a, items, color: S.PALETTES[a.palette % S.PALETTES.length].shirt });
+    }
+    return cols.slice(0, 3);
+  }
+
+  /** Sticky notes on the whiteboard: a column per lead, one note per task, coloured by how far along it is. */
+  function drawTaskBoard(t) {
+    const cols = boardColumns();
+    if (!cols.length) return;
+    const x0 = 66;
+    const y0 = 6;
+    const colW = Math.floor(42 / cols.length);
+    cols.forEach((col, i) => {
+      const cx = x0 + i * colW + 1;
+      wctx.fillStyle = col.color;
+      wctx.fillRect(cx, y0 + 1, colW - 3, 1);
+      const perRow = Math.max(1, Math.floor((colW - 2) / 4));
+      col.items.slice(0, perRow * 4).forEach((it, j) => {
+        const nx = cx + (j % perRow) * 4;
+        const ny = y0 + 4 + Math.floor(j / perRow) * 4;
+        wctx.fillStyle = TODO_COLOR[it.status] || TODO_COLOR.pending;
+        if (it.status === 'active' && Math.floor(t / 600) % 2) wctx.fillStyle = '#ffd08a';
+        wctx.fillRect(nx, ny, 3, 3);
+        wctx.fillStyle = 'rgba(0,0,0,0.18)';
+        wctx.fillRect(nx, ny + 3, 3, 1);
+      });
+    });
+  }
+
+  function taskBoardTip() {
+    const cols = boardColumns();
+    if (!cols.length) return '<div class="tip-status idle">No tasks on the board right now</div>';
+    const mark = { done: '☑', active: '◐', pending: '☐', failed: '✗' };
+    return cols
+      .map((c) => {
+        const v = c.actor.view;
+        const done = c.items.filter((i) => i.status === 'done').length;
+        const rows = c.items
+          .slice(0, 8)
+          .map((i) => `<div class="task-row ${i.status}">${mark[i.status] || '☐'} ${escapeHtml(trunc(i.text, 60))}</div>`)
+          .join('');
+        const more = c.items.length > 8 ? `<div class="tip-sub">…and ${c.items.length - 8} more</div>` : '';
+        return `<div class="tip-sec"><div class="tip-h"><span class="dept-dot" style="background:${c.color}"></span>★ ${escapeHtml(v.name)} · ${done} of ${c.items.length} done</div>${v.title ? `<div class="tip-sub">${escapeHtml(trunc(v.title, 60))}</div>` : ''}${rows}${more}</div>`;
+      })
+      .join('');
+  }
+
+  // ------------------------------------------------------------------ daily report
+
+  let reportEl = null;
+  let reportDay = '';
+
+  function openReport(day) {
+    if (!reportEl) {
+      reportEl = document.createElement('div');
+      reportEl.id = 'report';
+      reportEl.setAttribute('role', 'dialog');
+      reportEl.setAttribute('aria-label', "Today's report");
+      reportEl.hidden = true;
+      document.body.appendChild(reportEl);
+      reportEl.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-r]');
+        if (e.target === reportEl || (b && b.dataset.r === 'close')) return closeReport();
+        if (!b) return;
+        if (b.dataset.r === 'day') vscode.postMessage({ type: 'getReport', day: b.dataset.day });
+        if (b.dataset.r === 'copy' && reportEl.dataset.text) {
+          navigator.clipboard.writeText(reportEl.dataset.text).then(
+            () => (b.textContent = 'Copied ✓'),
+            () => (b.textContent = 'Copy failed'),
+          );
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && reportEl && !reportEl.hidden) closeReport();
+      });
+    }
+    reportEl.innerHTML = '<div class="receipt"><div class="receipt-body">Printing…</div></div>';
+    reportEl.hidden = false;
+    closeCard();
+    vscode.postMessage({ type: 'getReport', day: day || '' });
+  }
+
+  function closeReport() {
+    if (reportEl) reportEl.hidden = true;
+  }
+
+  const fmtDuration = (ms) => {
+    const m = Math.round(ms / 60_000);
+    return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' min';
+  };
+  const fmtDay = (day) => {
+    const d = new Date(day + 'T12:00:00');
+    const today = new Date();
+    const y = new Date(today.getTime() - 86_400_000);
+    const same = (a, b) => a.toDateString() === b.toDateString();
+    return same(d, today) ? 'Today' : same(d, y) ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' });
+  };
+
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+  function renderReport(m) {
+    if (!reportEl || reportEl.hidden) return;
+    reportDay = m.day;
+    const s = m.total;
+    const i = m.days.indexOf(m.day);
+    const older = m.days[i + 1];
+    const newer = i > 0 ? m.days[i - 1] : null;
+    const row = (label, value) => `<div class="r-row"><span>${label}</span><span>${value}</span></div>`;
+    const lines = [
+      ['Sessions', String(m.sessions.length)],
+      ['Turns', String(s.turns)],
+      ['Time working', fmtDuration(s.workMs)],
+      ['Tool calls', String(s.tools)],
+      ['Files changed', `${s.filesChanged} (+${s.linesAdded} −${s.linesRemoved})`],
+      ['Commits / pushes', `${s.commits} / ${s.pushes}`],
+      ['Test runs', `${s.testsPassed} ✓  ${s.testsFailed} ✗`],
+      ['Tokens in / out', `${fmtTokens(s.tokensIn)} / ${fmtTokens(s.tokensOut)}`],
+      ['Read from cache', fmtTokens(s.cacheRead)],
+    ];
+    const per = m.sessions
+      .slice(0, 12)
+      .map(
+        (x) => `<div class="r-session"><div class="r-name">★ ${escapeHtml(trunc(x.name, 30))} <span>${escapeHtml(x.folder)}</span></div>
+          <div class="r-meta">${plural(x.turns, "turn")} · ${fmtDuration(x.workMs)} · ${plural(x.filesChanged, "file")} · ${plural(x.commits, "commit")} · ${fmtTokens(x.tokensOut)} out</div></div>`,
+      )
+      .join('');
+    const title = fmtDay(m.day);
+    reportEl.innerHTML = `<div class="receipt">
+      <div class="receipt-body">
+        <div class="r-head">${escapeHtml(officeName || 'Pixel HQ')}</div>
+        <div class="r-sub">Daily report · ${escapeHtml(title)}${title === 'Today' ? ' so far' : ''}</div>
+        <div class="r-nav"><button type="button" data-r="day" data-day="${older || ''}"${older ? '' : ' disabled'} aria-label="Earlier day">◀</button><span>${escapeHtml(m.day)}</span><button type="button" data-r="day" data-day="${newer || ''}"${newer ? '' : ' disabled'} aria-label="Later day">▶</button></div>
+        <div class="r-rule"></div>
+        ${m.sessions.length ? lines.map(([a, b]) => row(a, escapeHtml(b))).join('') : '<div class="r-empty">No work recorded for this day yet.</div>'}
+        ${per ? `<div class="r-rule"></div><div class="r-h">By session</div>${per}` : ''}
+        <div class="r-rule"></div>
+        <div class="r-foot">Counts what the office has read from your Claude Code transcripts. Thank you for your business!</div>
+      </div>
+      <div class="r-actions"><button type="button" data-r="copy">Copy as text</button><button type="button" class="primary" data-r="close">Close</button></div>
+    </div>`;
+    reportEl.dataset.text = [`${officeName || 'Pixel HQ'}: daily report, ${m.day}`, ...lines.map(([a, b]) => `${a}: ${b}`), ...m.sessions.map((x) => `- ${x.name} (${x.folder}): ${plural(x.turns, "turn")}, ${fmtDuration(x.workMs)}, ${plural(x.filesChanged, "file")}, ${plural(x.commits, "commit")}`)].join('\n');
+    const close = reportEl.querySelector('[data-r="close"]');
+    if (close) close.focus();
+  }
+
+  // ------------------------------------------------------------------ GIF recording
+
+  const REC_SECONDS = 8;
+  const REC_FPS = 10;
+  const REC_MAX_W = 760;
+  let recording = null; // { frames: Uint8Array[] of RGBA, w, h, timer, start, phase }
+  let recEl = null;
+
+  function recStatus(html) {
+    if (!recEl) {
+      recEl = document.createElement('div');
+      recEl.id = 'recStatus';
+      recEl.setAttribute('role', 'status');
+      document.body.appendChild(recEl);
+      recEl.addEventListener('click', (e) => {
+        if (e.target.closest('[data-rec="stop"]') && recording && recording.phase === 'rec') finishRecording();
+      });
+    }
+    recEl.hidden = !html;
+    recEl.innerHTML = html || '';
+  }
+
+  function startRecording() {
+    if (recording) return;
+    // Only the part of the canvas the office covers, not the empty bands around it.
+    const sx = Math.max(0, offX);
+    const sy = Math.max(0, offY);
+    const sw = Math.max(16, Math.min(canvas.width, offX + view.w * zoom) - sx);
+    const sh = Math.max(16, Math.min(canvas.height, offY + view.h * zoom) - sy);
+    const scale = Math.min(1, REC_MAX_W / sw);
+    const w = Math.max(16, Math.round(sw * scale));
+    const h = Math.max(16, Math.round(sh * scale));
+    const grab = document.createElement('canvas');
+    grab.width = w;
+    grab.height = h;
+    const g = grab.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingEnabled = scale < 1;
+    recording = { frames: [], w, h, start: now(), phase: 'rec', timer: 0 };
+    const capture = () => {
+      if (!recording || recording.phase !== 'rec') return;
+      g.fillStyle = '#1e1e1e';
+      g.fillRect(0, 0, w, h);
+      g.drawImage(canvas, sx, sy, sw, sh, 0, 0, w, h);
+      recording.frames.push(g.getImageData(0, 0, w, h).data);
+      const left = Math.ceil(REC_SECONDS - (now() - recording.start) / 1000);
+      recStatus(`<span class="rec-dot"></span> Recording ${Math.max(0, left)} s <button type="button" data-rec="stop">Stop</button>`);
+      if (recording.frames.length >= REC_SECONDS * REC_FPS) finishRecording();
+    };
+    recording.timer = setInterval(capture, 1000 / REC_FPS);
+    capture();
+    if (recBtn) recBtn.classList.add('on');
+  }
+
+  async function finishRecording() {
+    const rec = recording;
+    if (!rec || rec.phase !== 'rec') return;
+    rec.phase = 'encode';
+    clearInterval(rec.timer);
+    if (recBtn) recBtn.classList.remove('on');
+    try {
+      recStatus('Making the GIF… 0%');
+      const bytes = await encodeGif(rec.w, rec.h, rec.frames, Math.round(100 / REC_FPS), (k) => recStatus(`Making the GIF… ${Math.round(k * 100)}%`));
+      recStatus('Saving…');
+      vscode.postMessage({ type: 'saveGif', data: toBase64(bytes) });
+      setTimeout(() => recStatus(''), 1500);
+    } catch (err) {
+      recStatus(`Couldn't make the GIF: ${escapeHtml(String((err && err.message) || err))}`);
+      setTimeout(() => recStatus(''), 5000);
+    } finally {
+      recording = null;
+    }
+  }
+
+  function toBase64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+
+  /** A growable byte buffer. */
+  function byteSink() {
+    let buf = new Uint8Array(1 << 20);
+    let n = 0;
+    const room = (k) => {
+      if (n + k <= buf.length) return;
+      const next = new Uint8Array(Math.max(buf.length * 2, n + k));
+      next.set(buf.subarray(0, n));
+      buf = next;
+    };
+    return {
+      byte(b) {
+        room(1);
+        buf[n++] = b;
+      },
+      bytes(arr) {
+        room(arr.length);
+        buf.set(arr, n);
+        n += arr.length;
+      },
+      word(w) {
+        room(2);
+        buf[n++] = w & 255;
+        buf[n++] = (w >> 8) & 255;
+      },
+      str(s) {
+        for (let i = 0; i < s.length; i++) this.byte(s.charCodeAt(i));
+      },
+      done: () => buf.slice(0, n),
+    };
+  }
+
+  /**
+   * One 256-colour palette for the whole clip: the most used colours (5 bits per channel), every pixel
+   * mapped to the nearest of them.
+   */
+  function buildPalette(frames) {
+    const counts = new Uint32Array(32768);
+    const stride = Math.max(1, Math.floor(frames.length / 12));
+    for (let f = 0; f < frames.length; f += stride) {
+      const d = frames[f];
+      for (let i = 0; i < d.length; i += 8) counts[((d[i] >> 3) << 10) | ((d[i + 1] >> 3) << 5) | (d[i + 2] >> 3)]++;
+    }
+    const bins = [];
+    for (let b = 0; b < 32768; b++) if (counts[b]) bins.push(b);
+    bins.sort((a, b) => counts[b] - counts[a]);
+    const chosen = bins.slice(0, 255); // 255 stays free: the transparent index
+    const palette = new Uint8Array(768);
+    const rgb = chosen.map((b) => [((b >> 10) & 31) * 8 + 4, ((b >> 5) & 31) * 8 + 4, (b & 31) * 8 + 4]);
+    rgb.forEach(([r, g, b], i) => palette.set([r, g, b], i * 3));
+    const lookup = new Int16Array(32768).fill(-1);
+    chosen.forEach((b, i) => (lookup[b] = i));
+    const nearest = (bin) => {
+      let v = lookup[bin];
+      if (v >= 0) return v;
+      const r = ((bin >> 10) & 31) * 8 + 4, g = ((bin >> 5) & 31) * 8 + 4, b = (bin & 31) * 8 + 4;
+      let best = 0, bestD = Infinity;
+      for (let i = 0; i < rgb.length; i++) {
+        const dr = rgb[i][0] - r, dg = rgb[i][1] - g, db = rgb[i][2] - b;
+        const d = dr * dr * 2 + dg * dg * 4 + db * db * 3;
+        if (d < bestD) (bestD = d), (best = i);
+      }
+      return (lookup[bin] = best);
+    };
+    return { palette, nearest };
+  }
+
+  /** LZW-compress one frame's colour indices into GIF data sub-blocks. */
+  const lzwCodes = new Int32Array(4096 * 256);
+  const lzwStamp = new Int32Array(4096 * 256);
+  let lzwGen = 0;
+  function lzw(indices, out) {
+    const MIN = 8;
+    const CLEAR = 256;
+    const EOI = 257;
+    let size = MIN + 1;
+    let next = EOI + 1;
+    let cur = 0;
+    let bits = 0;
+    const block = new Uint8Array(255);
+    let bn = 0;
+    const flushBlock = () => {
+      if (!bn) return;
+      out.byte(bn);
+      out.bytes(block.subarray(0, bn));
+      bn = 0;
+    };
+    const emit = (code) => {
+      cur |= code << bits;
+      bits += size;
+      while (bits >= 8) {
+        block[bn++] = cur & 255;
+        if (bn === 255) flushBlock();
+        cur >>>= 8;
+        bits -= 8;
+      }
+    };
+    out.byte(MIN);
+    lzwGen++;
+    emit(CLEAR);
+    let prefix = indices[0];
+    for (let i = 1; i < indices.length; i++) {
+      const k = indices[i];
+      const key = (prefix << 8) | k;
+      if (lzwStamp[key] === lzwGen) {
+        prefix = lzwCodes[key];
+        continue;
+      }
+      emit(prefix);
+      if (next === 4096) {
+        emit(CLEAR);
+        lzwGen++;
+        next = EOI + 1;
+        size = MIN + 1;
+      } else {
+        if (next >= 1 << size) size++;
+        lzwCodes[key] = next++;
+        lzwStamp[key] = lzwGen;
+      }
+      prefix = k;
+    }
+    emit(prefix);
+    emit(EOI);
+    if (bits > 0) {
+      block[bn++] = cur & 255;
+      if (bn === 255) flushBlock();
+    }
+    flushBlock();
+    out.byte(0);
+  }
+
+  async function encodeGif(w, h, frames, delayCs, progress) {
+    const { palette, nearest } = buildPalette(frames);
+    const out = byteSink();
+    out.str('GIF89a');
+    out.word(w);
+    out.word(h);
+    out.byte(0xf7); // global colour table, 256 colours
+    out.byte(0);
+    out.byte(0);
+    out.bytes(palette);
+    out.bytes([0x21, 0xff, 0x0b]); // loop forever
+    out.str('NETSCAPE2.0');
+    out.bytes([0x03, 0x01, 0x00, 0x00, 0x00]);
+    const CLEAR_IX = 255;
+    let idx = new Uint8Array(w * h);
+    let prev = null;
+    for (let f = 0; f < frames.length; f++) {
+      const d = frames[f];
+      for (let p = 0, i = 0; p < idx.length; p++, i += 4) idx[p] = nearest(((d[i] >> 3) << 10) | ((d[i + 1] >> 3) << 5) | (d[i + 2] >> 3));
+      // After the first frame, store only the rectangle that changed, with
+      // unchanged pixels inside it left transparent over the frame before.
+      let x0 = 0, y0 = 0, x1 = w - 1, y1 = h - 1;
+      if (prev) {
+        x0 = w;
+        y0 = h;
+        x1 = -1;
+        y1 = -1;
+        for (let y = 0, p = 0; y < h; y++) {
+          for (let x = 0; x < w; x++, p++) {
+            if (idx[p] === prev[p]) continue;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            y1 = y;
+          }
+        }
+        if (x1 < 0) x0 = x1 = y0 = y1 = 0; // nothing moved: one clear pixel
+      }
+      const rw = x1 - x0 + 1;
+      const rh = y1 - y0 + 1;
+      let part = idx;
+      if (prev) {
+        part = new Uint8Array(rw * rh);
+        for (let y = 0, q = 0; y < rh; y++) {
+          for (let x = 0, p = (y0 + y) * w + x0; x < rw; x++, p++, q++) part[q] = idx[p] === prev[p] ? CLEAR_IX : idx[p];
+        }
+      }
+      // graphic control: keep the frame underneath; index 255 is see-through
+      out.bytes([0x21, 0xf9, 0x04, prev ? 0x05 : 0x04, delayCs & 255, (delayCs >> 8) & 255, prev ? CLEAR_IX : 0, 0]);
+      out.byte(0x2c);
+      out.word(x0);
+      out.word(y0);
+      out.word(rw);
+      out.word(rh);
+      out.byte(0);
+      lzw(part, out);
+      if (prev) [prev, idx] = [idx, prev];
+      else (prev = idx), (idx = new Uint8Array(w * h));
+      frames[f] = null; // free it as we go
+      if (progress) progress((f + 1) / frames.length);
+      await new Promise((r) => setTimeout(r, 0)); // keep the office moving
+    }
+    out.byte(0x3b);
+    return out.done();
+  }
+
+  // Toolbar: record button, before the settings gear.
+  const recBtn = document.createElement('button');
+  recBtn.id = 'recBtn';
+  recBtn.className = 'icon';
+  recBtn.title = `Record a ${REC_SECONDS} s GIF of the office`;
+  recBtn.setAttribute('aria-label', recBtn.title);
+  recBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="3" fill="currentColor"/></svg>';
+  recBtn.onclick = () => (recording && recording.phase === 'rec' ? finishRecording() : startRecording());
+  if (settingsBtn && settingsBtn.parentNode) settingsBtn.parentNode.insertBefore(recBtn, settingsBtn);
+
   // ------------------------------------------------------------------ main loop
 
   let last = now();
@@ -5002,6 +5795,7 @@
       stepSpeech(actor, t);
     }
     for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
+    petStep(t, dt);
     if (Math.floor(t / 250) !== Math.floor((t - dt * 1000) / 250)) {
       if (card) updateCardCountdown();
       if (chat) updateChatCountdown();
@@ -5038,6 +5832,12 @@
     outbox,
     TUNE,
     features,
+    pet,
+    petGo,
+    walkable,
+    confetti,
+    celebrate,
+    RESOURCES,
     /** Is the background music playing (scheduler running)? */
     musicPlaying: () => !!music.timer,
     tone,

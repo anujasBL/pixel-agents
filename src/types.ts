@@ -79,7 +79,82 @@ export interface AgentView extends ActivityView {
   channel: 'terminal' | 'chat' | 'none';
   /** A permission request waiting for an answer from the office. */
   approval?: PendingApproval;
+  /** The session's title (what it is about), for the task board. */
+  title?: string;
+  /** Claude's to-do list (TodoWrite, or TaskCreate / TaskUpdate). */
+  todos: TodoItem[];
+  /** Tasks handed to helpers with the Agent tool, latest last. */
+  delegations: Delegation[];
+  /** Files changed in the latest finished turn. */
+  receipt?: ChangeReceipt;
+  /** Usage over the part of the session the office has read. */
+  stats: UsageStats;
 }
+
+export interface TodoItem {
+  text: string;
+  status: 'pending' | 'active' | 'done';
+}
+
+export interface Delegation {
+  id: string;
+  task: string;
+  agent?: string;
+  status: 'active' | 'done' | 'failed';
+  at: number;
+}
+
+export interface FileChange {
+  path: string;
+  added: number;
+  removed: number;
+  /** A new file (Write that created it). */
+  created?: boolean;
+  /** Overwritten with Write: the old line count is unknown. */
+  rewritten?: boolean;
+}
+
+export interface ChangeReceipt {
+  /** epoch ms the turn ended */
+  at: number;
+  files: FileChange[];
+  added: number;
+  removed: number;
+}
+
+export interface UsageStats {
+  turns: number;
+  /** Time spent working on turns, ms. */
+  workMs: number;
+  /** New input tokens (prompt plus cache writes). */
+  tokensIn: number;
+  tokensOut: number;
+  cacheRead: number;
+  tools: number;
+  filesChanged: number;
+  linesAdded: number;
+  linesRemoved: number;
+  commits: number;
+  pushes: number;
+  testsPassed: number;
+  testsFailed: number;
+}
+
+export const emptyStats = (): UsageStats => ({
+  turns: 0,
+  workMs: 0,
+  tokensIn: 0,
+  tokensOut: 0,
+  cacheRead: 0,
+  tools: 0,
+  filesChanged: 0,
+  linesAdded: 0,
+  linesRemoved: 0,
+  commits: 0,
+  pushes: 0,
+  testsPassed: 0,
+  testsFailed: 0,
+});
 
 export interface PendingApproval {
   /** Request id the hook waits on. */

@@ -7,8 +7,24 @@ import { ChatEntry, ChatReader } from './chat';
 import { HookEventReader, OfficeDecision, writeDecision } from './hooks';
 import { findProjectDirs, locateSessionFile, mtimeMs } from './paths';
 import { short, tabMatchesTitle } from './toolInfo';
-import { SessionTracker } from './transcript';
-import { AgentView, HookEvent, PendingApproval } from './types';
+import { dayKey, SessionTracker } from './transcript';
+import { AgentView, emptyStats, HookEvent, PendingApproval, UsageStats } from './types';
+
+/** Usage per day and session, kept across restarts for the daily report. */
+const STATS_KEY = 'pixelOffice.dailyStats';
+const STATS_DAYS = 14;
+export interface SessionDay extends UsageStats {
+  name: string;
+  folder: string;
+}
+type DailyStore = Record<string, Record<string, SessionDay>>;
+export interface DayReport {
+  day: string;
+  /** Days that have a report, newest first. */
+  days: string[];
+  total: UsageStats;
+  sessions: SessionDay[];
+}
 
 export const PALETTE_COUNT = 8;
 
@@ -110,6 +126,7 @@ export class AgentManager implements vscode.Disposable {
     this.restore();
     this.disposables.push(
       vscode.window.onDidCloseTerminal((t) => {
+        if ([...this.agents.values()].some((a) => a.terminal === t)) this.saveStats(Date.now());
         for (const a of this.agents.values()) {
           if (a.terminal === t) {
             this.agents.delete(a.id);
@@ -128,6 +145,7 @@ export class AgentManager implements vscode.Disposable {
 
   dispose(): void {
     clearInterval(this.timer);
+    this.saveStats(Date.now());
     this.disposables.forEach((d) => d.dispose());
     this.changeEmitter.dispose();
     this.chatEmitter.dispose();
@@ -298,6 +316,7 @@ export class AgentManager implements vscode.Disposable {
 
   /** The session went away: its lead goes home, and discovery leaves it alone unless it comes back to life. */
   private endSession(a: Agent): void {
+    this.saveStats(Date.now());
     this.agents.delete(a.id);
     this.ended.set(a.sessionId, Date.now());
   }
@@ -336,12 +355,60 @@ export class AgentManager implements vscode.Disposable {
     }
     if (force || this.tick % 6 === 0) this.discover(now);
 
+    if (this.tick % 25 === 0) this.saveStats(now);
     this.views = this.buildViews(now);
     const json = JSON.stringify(this.views);
     if (force || json !== this.lastJson) {
       this.lastJson = json;
       this.changeEmitter.fire(this.views);
     }
+  }
+
+  /**
+   * Keep each session's usage per day. Counts only grow, and a session read again from part of its
+   * transcript (after a restart) has smaller counts: keeping the larger of each makes saving safe to repeat.
+   */
+  private saveStats(now: number): void {
+    const store = this.context.globalState.get<DailyStore>(STATS_KEY, {});
+    const oldest = dayKey(now - STATS_DAYS * 86_400_000);
+    let changed = false;
+    for (const a of this.agents.values()) {
+      for (const [day, s] of a.tracker.daily) {
+        if (day < oldest) continue;
+        const prev = store[day]?.[a.sessionId];
+        const merged: SessionDay = { ...emptyStats(), ...prev, name: this.displayName(a), folder: path.basename(a.cwd) };
+        let grew = !prev || prev.name !== merged.name;
+        for (const k of Object.keys(s) as (keyof UsageStats)[]) {
+          if (s[k] > (merged[k] ?? 0)) {
+            merged[k] = s[k];
+            grew = true;
+          }
+        }
+        if (!grew) continue;
+        (store[day] ??= {})[a.sessionId] = merged;
+        changed = true;
+      }
+    }
+    for (const day of Object.keys(store)) {
+      if (day < oldest) {
+        delete store[day];
+        changed = true;
+      }
+    }
+    if (changed) void this.context.globalState.update(STATS_KEY, store);
+  }
+
+  /** The usage report for a day (default today): every session's numbers and their total. */
+  report(day?: string): DayReport {
+    this.saveStats(Date.now());
+    const store = this.context.globalState.get<DailyStore>(STATS_KEY, {});
+    const want = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : dayKey(Date.now());
+    const sessions = Object.values(store[want] ?? {}).sort((x, y) => y.workMs - x.workMs || y.turns - x.turns);
+    const total = emptyStats();
+    for (const s of sessions) for (const k of Object.keys(total) as (keyof UsageStats)[]) total[k] += s[k] ?? 0;
+    const days = Object.keys(store).sort().reverse();
+    if (!days.includes(want)) days.unshift(want);
+    return { day: want, days, total, sessions };
   }
 
   private makeTracker(sessionId: string, cwd: string, startAt: 'start' | number): SessionTracker {
@@ -375,6 +442,7 @@ export class AgentManager implements vscode.Disposable {
   }
 
   private reassign(agent: Agent, sessionId: string): void {
+    this.saveStats(Date.now());
     for (const other of [...this.agents.values()]) {
       if (other !== agent && other.sessionId === sessionId) this.agents.delete(other.id);
     }
@@ -500,6 +568,11 @@ export class AgentManager implements vscode.Disposable {
           ...(t.test ? { test: t.test } : {}),
           channel: channelOf(a),
           ...(a.approval && a.approval.until > now ? { approval: a.approval } : {}),
+          ...(t.title ? { title: short(t.title, 80) } : {}),
+          todos: t.todos.map(({ text, status }) => ({ text, status })),
+          delegations: t.delegations.slice(-8),
+          ...(t.receipt ? { receipt: { ...t.receipt, files: t.receipt.files.slice(0, 30) } } : {}),
+          stats: t.stats,
           ...t.activityView(now, delay),
         };
       });

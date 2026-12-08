@@ -149,7 +149,7 @@ Along the front wall stand a printer, a web globe and a "Ship it" outbox:
 
 **Printer**: when an agent writes a doc (`.md`, `.txt`, `.rst`, `.adoc`…) it walks over, the
 pages feed out, and it brings back a printout that lies on its desk for a while. Hover the printer
-for the recent print log.
+for the recent print log; click it for [today's report](#daily-report).
 
 ![An agent prints the README it wrote](docs/media/printer.gif)
 
@@ -166,7 +166,7 @@ parcels with it. Hover the outbox for the commits waiting to be pushed and the l
 
 **Whiteboard**: after 20 s of thinking without a break an agent goes to the whiteboard and fills a
 fresh sheet with notes and a diagram (a light bulb when it's got it). If someone else has the board,
-it paces beside its desk instead.
+it paces beside its desk instead. The rest of the time the whiteboard is the [task board](#task-board).
 
 ![A long think at the whiteboard](docs/media/whiteboard.gif)
 
@@ -272,13 +272,75 @@ what the agent is doing, a waiting approval (with Allow / Deny when **Approve fr
 
 The window remembers which chat was open and how, across reloads. It shows the last 3 MB of the transcript.
 
+### Task board
+
+![Sticky notes on the task board, ticked off as a lead works through its list](docs/media/task-board.gif)
+
+When a lead keeps a to-do list (Claude Code's todo or task tools), the whiteboard turns into a task
+board with a column of sticky notes per lead (up to three), in the lead's shirt colour: done notes are
+ticked and faded, the one in progress is bright. A lead without a list shows the helpers it has sent
+off instead. Hover the board for every lead's full list. The lead's card shows the progress too:
+"📋 2 of 5 tasks done · now: Add the print errand".
+
+### Change receipt
+
+![A lead finishes a turn and its card lists the files it changed](docs/media/change-receipt.gif)
+
+When a turn ends with files changed, the lead says "Changed 3 files · +57 −12" and its card gets a
+receipt: each file with the lines added and removed, and whether it was created or rewritten. Click a
+file to open its diff (the Git change view, or the file itself outside a Git repository).
+
+### Celebrations
+
+![Tests pass: confetti, cheering teammates and the cat runs over](docs/media/celebration.gif)
+
+When tests pass, confetti falls over the lead, it waves, and up to three teammates nearby cheer
+("Nice! 🎉", "Woohoo!"). The office cat runs over to join in. Turn the confetti off with
+**Paper planes, rockets and confetti** in the ⚙ menu.
+
+### Office cat
+
+![Pixel the office cat naps, gets a pat and wanders off to visit an agent](docs/media/office-cat.gif)
+
+Pixel, the office cat, wanders the office and the lounge, sits beside the agents for a while, and curls
+up for naps (with a little "z z z"). Click it for a meow and a heart. Hide it with **Office cat** in the ⚙
+menu, or `pixelOffice.pet`.
+
+### Daily report
+
+![Clicking the printer prints today's report as a receipt](docs/media/daily-report.gif)
+
+Click the printer, choose **Today's report…** in the ⚙ menu, or run **Pixel HQ: Today's Report** to
+print the day as a receipt: sessions, turns, time spent working, tool calls, files and lines changed,
+commits and pushes, test runs, tokens in and out, and a line per session. ◀ and ▶ step through the last
+14 days, and **Copy as text** puts it on the clipboard for a stand-up note. The numbers come from your
+Claude Code transcripts and are kept in VS Code's storage on your machine.
+
+### Record a GIF
+
+![Recording a GIF of the office from the toolbar](docs/media/record-gif.gif)
+
+The ⏺ button in the toolbar (or **Pixel HQ: Record a GIF of the Office**) records 8 seconds of the
+office; click it again to stop early. The GIF is made on your machine and you choose where to save it.
+It is about 760 pixels wide and usually well under 1 MB.
+
+### Notifications
+
+When an agent needs your approval, has a question, or finishes a turn that took more than 20 seconds,
+VS Code shows a notification, but only while you can't see the office: another panel is open, or VS Code
+is in the background. A request has **Allow** / **Deny** (when **Approve from the office** is on),
+**Open terminal** or **Open chat**, and **Show office**. A finished turn says what changed and whether
+the tests passed ("Ada finished: changed 3 files (+57 −12), tests passed ✓"). Set
+`pixelOffice.notifications` to `always` or `off` to change when they appear.
+
 ### Settings & sounds
 
 ![Switching speech bubbles and day and night from the settings menu](docs/media/settings.gif)
 
 The ⚙ button in the toolbar opens these settings: a volume slider; switches for the chime, action tones,
-background music, speech bubbles, the leads table, day and night, paper planes and rockets, sessions
-started elsewhere and approving from the office; and how long a lead waits for more work.
+background music, speech bubbles, the leads table, day and night, paper planes, rockets and confetti,
+the office cat, sessions started elsewhere and approving from the office; how long a lead waits for more
+work; and a link to today's report.
 Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
 opens the full list.
 
@@ -396,7 +458,9 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 | `pixelOffice.speechBubbles` | `true` | Speech bubbles ("Hey devops agent, I need you!", "I'm done ✓") |
 | `pixelOffice.leadTable` | `true` | Seat session leads together at their own table |
 | `pixelOffice.dayNight` | `true` | Sky and lights follow your clock; off = always daytime |
-| `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes |
+| `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes, confetti when tests pass |
+| `pixelOffice.pet` | `true` | Pixel, the office cat |
+| `pixelOffice.notifications` | `whenHidden` | VS Code notifications for approvals, questions and finished turns: `whenHidden`, `always` or `off` |
 | `pixelOffice.approveFromOffice` | `false` | Answer permission requests in the office while it's visible (needs hooks) |
 | `pixelOffice.approvalWaitSeconds` | `30` | How long a request waits for you in the office (5–110 s) before Claude Code asks |
 | `pixelOffice.contextWindow` | `0` | Context window for the meter; `0` = auto (200k / 1M) |

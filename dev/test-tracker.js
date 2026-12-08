@@ -325,6 +325,70 @@ console.log('chunked writes: ok');
   console.log('chat lines: ok');
 }
 
+// Task board, change receipt and usage stats
+{
+  const { editLines, dayKey } = require('../out/transcript');
+  assert.deepStrictEqual(editLines('a\nb\nc', 'a\nB\nc'), { added: 1, removed: 1 });
+  assert.deepStrictEqual(editLines('a\nb', 'a\nb\nc\nd'), { added: 2, removed: 0 });
+  assert.deepStrictEqual(editLines('', 'x\ny\n'), { added: 2, removed: 0 });
+
+  const file = path.join(dir, 'work.jsonl');
+  const t0 = Date.parse('2026-12-08T09:00:00Z');
+  const at = (s) => new Date(t0 + s * 1000).toISOString();
+  const rec = (s, o) => JSON.stringify({ timestamp: at(s), ...o }) + '\n';
+  const usage = { input_tokens: 100, cache_creation_input_tokens: 50, cache_read_input_tokens: 1000, output_tokens: 20 };
+  fs.writeFileSync(
+    file,
+    rec(0, { type: 'user', message: { role: 'user', content: 'Fix the parser' } }) +
+      // One reply written as two records with the same id and usage: tokens count once.
+      rec(2, { type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: '/p/a.ts', old_string: 'x\ny', new_string: 'x\nY\nz' } }] } }) +
+      rec(2, { type: 'assistant', message: { id: 'm1', usage, content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: '/p/new.md', content: '# Hi\n\ntext\n' } }] } }) +
+      rec(3, { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'e1', content: 'ok' }, { type: 'tool_result', tool_use_id: 'w1', content: 'File created successfully at: /p/new.md' }] } }) +
+      rec(4, { type: 'assistant', message: { id: 'm2', usage: { ...usage, output_tokens: 30 }, content: [
+        { type: 'tool_use', id: 'td', name: 'TodoWrite', input: { todos: [{ content: 'Read code', status: 'completed' }, { content: 'Fix bug', status: 'in_progress' }, { content: 'Add test', status: 'pending' }] } },
+        { type: 'tool_use', id: 'ag', name: 'Agent', input: { description: 'Review the fix', subagent_type: 'code-reviewer' } },
+        { type: 'tool_use', id: 'bg', name: 'Agent', input: { description: 'Write docs', run_in_background: true } },
+        { type: 'tool_use', id: 'b1', name: 'Bash', input: { command: 'npm test' } },
+        { type: 'tool_use', id: 'bad', name: 'Edit', input: { file_path: '/p/b.ts', old_string: 'q', new_string: 'r' } },
+      ] } }) +
+      rec(5, { type: 'user', message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 'ag', content: 'looks good' },
+        { type: 'tool_result', tool_use_id: 'bg', content: 'Async agent launched' },
+        { type: 'tool_result', tool_use_id: 'b1', content: 'Tests: 12 passed' },
+        { type: 'tool_result', tool_use_id: 'bad', is_error: true, content: 'String not found' },
+      ] } }) +
+      rec(65, { type: 'assistant', message: { id: 'm3', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }) +
+      rec(66, { type: 'system', subtype: 'stop_hook_summary' }),
+  );
+  const tr = new SessionTracker('work', () => file, 'start');
+  tr.poll(Date.now());
+  assert.deepStrictEqual(tr.todos.map((x) => x.status), ['done', 'active', 'pending']);
+  assert.deepStrictEqual(tr.delegations.map((d) => [d.task, d.agent, d.status]), [['Review the fix', 'code-reviewer', 'done'], ['Write docs', undefined, 'active']]);
+  assert.ok(tr.receipt, 'receipt after the turn');
+  assert.deepStrictEqual(tr.receipt.files.map((f) => [f.path, f.added, f.removed, !!f.created]), [['/p/a.ts', 2, 1, false], ['/p/new.md', 3, 0, true]]);
+  const s = tr.stats;
+  assert.strictEqual(s.turns, 1, 'one turn, though both end_turn and the stop summary end it');
+  assert.strictEqual(s.workMs, 65_000);
+  assert.strictEqual(s.tokensIn, 300);
+  assert.strictEqual(s.tokensOut, 50);
+  assert.strictEqual(s.cacheRead, 2000);
+  assert.strictEqual(s.tools, 7);
+  assert.strictEqual(s.filesChanged, 2);
+  assert.strictEqual(s.testsPassed, 1);
+  assert.strictEqual(tr.daily.get(dayKey(t0)).turns, 1);
+
+  // The background helper reports back; a TaskCreate / TaskUpdate list.
+  fs.appendFileSync(
+    file,
+    rec(70, { type: 'user', message: { role: 'user', content: '<task-notification><tool-use-id>bg</tool-use-id><status>completed</status></task-notification>' } }) +
+      rec(71, { type: 'assistant', message: { id: 'm4', content: [{ type: 'tool_use', id: 'tc1', name: 'TaskCreate', input: { subject: 'Ship it' } }, { type: 'tool_use', id: 'tu1', name: 'TaskUpdate', input: { taskId: '1', status: 'in_progress' } }] } }),
+  );
+  tr.poll(Date.now());
+  assert.strictEqual(tr.delegations[1].status, 'done');
+  assert.deepStrictEqual(tr.todos.at(-1), { id: '1', text: 'Ship it', status: 'active' });
+  console.log('task board, receipt and stats: ok');
+}
+
 const real = process.argv[2];
 if (real) {
   const r = new SessionTracker(path.basename(real, '.jsonl'), () => real, 2 * 1024 * 1024);
