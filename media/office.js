@@ -482,6 +482,7 @@
     showExternalSessions: true,
     approveFromOffice: false,
     pet: true,
+    hoops: true,
     showOnSessionStart: false,
   };
   /** Claude Code has the /pixel-hq command from this extension. */
@@ -2952,6 +2953,7 @@
     if (!notes || t - notes.at >= 45_000) drawTaskBoard(t); // the board is free: it shows the tasks
     drawDepartments();
     drawTvScreen(t);
+    drawHoop(t, false);
 
     const items = [];
     if (DESKY) for (const st of STATIONS) if (!st.lead) items.push({ y: st.deskTopY + 22, draw: () => drawStation(st, t) });
@@ -2982,6 +2984,8 @@
       items.push({ y: (p.tile[1] + 1) * T, draw: () => sprite(S.plant(p.kind), p.tile[0] * T + 1, (p.tile[1] + 1) * T - 22) });
     }
     if (features.pet) items.push({ y: pet.y - 0.5, draw: () => drawPet(t) });
+    const rb = features.hoops ? readyBall() : null;
+    if (rb) items.push({ y: rb.y, draw: () => drawBall(rb, t) });
 
     for (const actor of actors.values()) {
       if (actor.mode === 'desk') continue; // drawn by its station
@@ -3014,6 +3018,7 @@
     wctx.clearRect(0, 0, WORLD_W, WORLD_H);
     for (const actor of actors.values()) if (!actor.leaving) drawBubble(actor, t);
     drawPlanes(t);
+    drawHoopOverlay(t);
     drawConfetti(t, Math.min(0.1, (t - (lastOverlayAt || t)) / 1000));
     lastOverlayAt = t;
     drawPetOverlay(t);
@@ -3487,9 +3492,15 @@
   }
 
   canvas.addEventListener('mousedown', (e) => {
+    if (hoopMouseDown(e)) return; // picked up the ball: aiming, not panning
     drag = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y, moved: false };
   });
   window.addEventListener('mouseup', (e) => {
+    if (aim) {
+      hoopRelease();
+      drag = null;
+      return;
+    }
     if (drag && !drag.moved) {
       const wp = worldFromEvent(e);
       const hit = hitTest(wp);
@@ -3498,11 +3509,17 @@
       else if (overPet(wp)) petClicked();
       else if (overSign(wp)) vscode.postMessage({ type: 'renameOffice' });
       else if (overResource(wp) === 'printer') openReport();
+      else if (overHoop(wp)) startShootout();
       if (!hit) closeCard();
     }
     drag = null;
   });
   canvas.addEventListener('mousemove', (e) => {
+    if (aim) {
+      canvas.style.cursor = 'grabbing';
+      tip.hidden = true;
+      return;
+    }
     if (drag) {
       const dx = (e.clientX - drag.x) * dpr;
       const dy = (e.clientY - drag.y) * dpr;
@@ -3521,10 +3538,14 @@
     const plaque = !hit && !signHover ? overPlaque(wp) : null;
     plaqueHover = plaque ? plaque.id : null;
     const catHover = !hit && overPet(wp);
-    const clickable = hit || signHover || catHover || (!plaque && overResource(wp) === 'printer');
-    canvas.style.cursor = clickable ? 'pointer' : userZoom ? 'grab' : 'default';
-    if (hit) showTip(hit, e);
+    const ballHover = overBall(wp);
+    const hoopHover = !hit && overHoop(wp);
+    const clickable = hit || signHover || catHover || hoopHover || (!plaque && overResource(wp) === 'printer');
+    canvas.style.cursor = ballHover ? 'grab' : clickable ? 'pointer' : userZoom ? 'grab' : 'default';
+    if (ballHover) showBallTip(e);
+    else if (hit) showTip(hit, e);
     else if (catHover) showPetTip(e);
+    else if (hoopHover) showHoopTip(e);
     else if (signHover) showSignTip(e);
     else if (plaque) showPlaqueTip(plaque, e);
     else if (overResource(wp)) showResourceTip(overResource(wp), e);
@@ -4006,6 +4027,7 @@
     { key: 'dayNight', name: 'Day and night', desc: 'Sky and lights follow your clock' },
     { key: 'effects', name: 'Paper planes, rockets and confetti', desc: 'Calls, reports and pushes fly across the office; passing tests get confetti' },
     { key: 'pet', name: 'Office cat', desc: 'Pixel wanders, naps and cheers when tests pass' },
+    { key: 'hoops', name: 'Hoop in the lounge', desc: 'Drag back from the ball and let go to shoot; click the hoop for a 30-second shootout' },
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
     { section: 'Control' },
     { key: 'approveFromOffice', name: 'Approve from the office', desc: 'Answer permission requests here. While the office is visible, Claude waits up to 30 s for you before asking in the chat. Needs the hooks' },
@@ -5349,6 +5371,521 @@
     placeTip(e);
   }
 
+  // ------------------------------------------------------------------ hoops
+
+  /**
+   * A basketball hoop on the lounge wall, between the TV and the vending machine. A ball waits on the floor:
+   * drag back from it and let go to shoot. Seen from the front, so height is screen y; the ball shrinks and
+   * its shadow slides to the wall as it flies in. Rising hard into the backboard banks it; coming down it can
+   * hit the rim or drop through. Click the hoop for a 30-second shootout.
+   */
+  const HX = Math.round((TV_POS.x + 44 + VENDING.x) / 2);
+  const HOOP = { x: HX, boardTop: 9, boardBottom: 26, rimY: 29, rimHalf: 7, netBottom: 38 };
+  const WALL_FLOOR = WALL_H + 6; // where a ball that reached the wall lands
+  const HOOP_SPOTS = [
+    // clear of the bean bags in front of the TV, and of the pool table below
+    { dx: 0, y: 6 * T + 12 },
+    { dx: -24, y: 6 * T + 10 },
+    { dx: 24, y: 6 * T + 10 },
+    { dx: -46, y: 6 * T + 4, deep: true },
+    { dx: 46, y: 5 * T + 14, deep: true },
+  ];
+  const HOOP_G = 300; // gravity, world px/s²
+  const AIM_POWER = 4.8;
+  const AIM_MAX = 60; // longest pull, world px
+  const SHOOTOUT_MS = 30_000;
+  const hoop = {
+    balls: [], // { x, y, vx, vy, state: ready | fly | roll, spawnY, d, atWall, touched, scored, spot, born, bounces, rolledAt }
+    spot: 0,
+    streak: 0,
+    nextSpawnAt: 0,
+    game: null, // { until, score, made, shots }
+    best: Number((vscode.getState() || {}).hoopBest) || 0,
+    texts: [], // { x, y, text, color, born }
+    netAt: 0,
+    lineAt: 0,
+    endedAt: 0,
+    final: null,
+  };
+  let aim = null; // { ball, to: { x, y } }
+
+  const BALL_ART = {
+    big: ['..ada..', '.hadaa.', 'ahadaaa', 'ddddddd', 'aaadaaa', '.aadaa.', '..ada..'],
+    small: ['.ada.', 'hadaa', 'ddddd', 'aadaa', '.ada.'],
+  };
+  const HOOP_BALL_COLORS = { a: '#e8792b', d: '#8f4416', h: '#f7b27a' };
+  const ballSprites = {};
+  function ballSprite(size) {
+    if (ballSprites[size]) return ballSprites[size];
+    const art = BALL_ART[size];
+    const c = document.createElement('canvas');
+    c.width = art[0].length;
+    c.height = art.length;
+    const g = c.getContext('2d');
+    art.forEach((row, y) => [...row].forEach((ch, x) => {
+      if (HOOP_BALL_COLORS[ch]) (g.fillStyle = HOOP_BALL_COLORS[ch]), g.fillRect(x, y, 1, 1);
+    }));
+    return (ballSprites[size] = c);
+  }
+
+  function hoopSound(kind) {
+    if (features.muted || firstSync) return;
+    const ac = audioCtx();
+    if (!ac) return;
+    const t0 = ac.currentTime + 0.005;
+    const N = (f, at, len, type, gain, glide) => note(ac, master, f, t0 + at, len, type, gain, glide);
+    if (kind === 'throw') N(320, 0, 0.09, 'sine', 0.018, 520);
+    else if (kind === 'bounce') N(150, 0, 0.12, 'sine', 0.06, 60);
+    else if (kind === 'board') (N(190, 0, 0.07, 'square', 0.02), N(95, 0, 0.1, 'sine', 0.04));
+    else if (kind === 'rim') (N(880, 0, 0.14, 'triangle', 0.03), N(1320, 0, 0.06, 'square', 0.008));
+    else if (kind === 'swish') N(1500, 0, 0.2, 'sine', 0.012, 700);
+    else if (kind === 'score') (N(660, 0.05, 0.1, 'sine', 0.035), N(990, 0.13, 0.16, 'sine', 0.035));
+    else if (kind === 'buzzer') N(196, 0, 0.6, 'sawtooth', 0.025);
+    else if (kind === 'best') [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => N(f, 0.1 + i * 0.1, 0.18, 'triangle', 0.035));
+  }
+
+  function spawnBall(t, spotIndex) {
+    hoop.balls = hoop.balls.filter((b) => b.state !== 'ready');
+    let i = spotIndex;
+    if (i == null) {
+      do i = Math.floor(Math.random() * HOOP_SPOTS.length);
+      while (HOOP_SPOTS.length > 1 && i === hoop.spot);
+    }
+    hoop.spot = i;
+    const s = HOOP_SPOTS[i];
+    hoop.balls.push({ x: HX + s.dx, y: s.y, vx: 0, vy: 0, state: 'ready', spawnY: s.y, d: 0, atWall: false, touched: false, scored: false, spot: s, born: t, bounces: 0 });
+  }
+
+  const readyBall = () => hoop.balls.find((b) => b.state === 'ready');
+
+  function overBall(wp) {
+    const b = readyBall();
+    return !!b && features.hoops && Math.abs(wp.x - b.x) <= 7 && wp.y >= b.y - 10 && wp.y <= b.y + 3;
+  }
+
+  function overHoop(wp) {
+    return features.hoops && Math.abs(wp.x - HX) <= 13 && wp.y >= HOOP.boardTop - 2 && wp.y <= HOOP.netBottom + 2;
+  }
+
+  /** World point under the mouse, measured in the strip the ball is in (it may leave the strip while aiming). */
+  function worldNear(e, wx) {
+    const r = canvas.getBoundingClientRect();
+    const vx = ((e.clientX - r.left) * dpr - offX) / zoom;
+    const vy = ((e.clientY - r.top) * dpr - offY) / zoom;
+    const s = segFor(wx);
+    return { x: vx - s.dx + s.sx, y: vy - s.dy };
+  }
+
+  function aimVelocity() {
+    if (!aim) return null;
+    let dx = aim.ball.x - aim.to.x;
+    let dy = aim.ball.y - 4 - aim.to.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 4) return null;
+    if (len > AIM_MAX) (dx *= AIM_MAX / len), (dy *= AIM_MAX / len);
+    return { vx: dx * AIM_POWER, vy: dy * AIM_POWER };
+  }
+
+  /** Mouse down on the ball starts aiming; on the hoop, a shootout. True when the hoop took the click. */
+  function hoopMouseDown(e) {
+    if (!features.hoops || e.button !== 0) return false;
+    const wp = worldFromEvent(e);
+    if (overBall(wp)) {
+      aim = { ball: readyBall(), to: wp };
+      tip.hidden = true;
+      canvas.style.cursor = 'grabbing';
+      return true;
+    }
+    return false;
+  }
+
+  function hoopRelease() {
+    const v = aimVelocity();
+    const b = aim && aim.ball;
+    aim = null;
+    if (!v || !b || b.state !== 'ready') return;
+    const t = now();
+    Object.assign(b, { state: 'fly', vx: v.vx, vy: v.vy, y: b.y - 4, born: t });
+    hoopSound('throw');
+    if (hoop.game) hoop.game.shots++;
+    hoop.nextSpawnAt = t + (hoop.game ? 450 : 1500);
+  }
+
+  function startShootout() {
+    if (hoop.game || !features.hoops) return;
+    const t = now();
+    hoop.game = { until: t + SHOOTOUT_MS, score: 0, made: 0, shots: 0 };
+    hoop.final = null;
+    hoop.streak = 0;
+    tip.hidden = true;
+    spawnBall(t, 0);
+    hoopSound('score');
+    renderHoopHud(t);
+  }
+
+  function endShootout(stopped) {
+    const g = hoop.game;
+    if (!g) return;
+    hoop.game = null;
+    const t = now();
+    hoop.endedAt = t;
+    if (stopped) {
+      hoop.final = null;
+      renderHoopHud(t);
+      return;
+    }
+    const best = g.score > hoop.best && g.score > 0;
+    if (best) {
+      hoop.best = g.score;
+      vscode.setState({ ...(vscode.getState() || {}), hoopBest: hoop.best });
+    }
+    hoop.final = { score: g.score, made: g.made, shots: g.shots, best };
+    hoopSound(best ? 'best' : 'buzzer');
+    hoopText(HX, HOOP.netBottom + 4, best ? `New best: ${g.score}!` : `${g.score} pts`, best ? '#ffd166' : '#ffffff', 1);
+    if (best) {
+      if (features.effects) {
+        for (let i = 0; i < 70; i++) {
+          const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.6;
+          const sp = 50 + Math.random() * 90;
+          confetti.push({ x: HX + (Math.random() - 0.5) * 10, y: HOOP.rimY, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, c: CONFETTI_COLORS[i % CONFETTI_COLORS.length], born: t, life: 1800 + Math.random() * 1200, w: Math.random() < 0.6 ? 2 : 3 });
+        }
+      }
+      const fans = hoopFans(3);
+      fans.forEach((a, i) => {
+        a.waveUntil = t + 2200;
+        say(a, ['New record! 🏆', 'MVP! 🏀', 'Unstoppable!'][i], 'done', 300 + i * 400);
+      });
+      if (fans[0]) petCheer(fans[0]);
+    }
+    renderHoopHud(t);
+  }
+
+  /** Agents near the hoop, nearest first. */
+  function hoopFans(n) {
+    return [...actors.values()]
+      .filter((a) => !a.leaving && a.alpha > 0.9 && a.mode !== 'desk' && Math.hypot(a.x - HX, a.y - 4 * T) < 150)
+      .sort((a, b) => Math.hypot(a.x - HX, a.y - 4 * T) - Math.hypot(b.x - HX, b.y - 4 * T))
+      .slice(0, n);
+  }
+
+  /** Now and then someone nearby has something to say about the shot. */
+  function hoopRemark(t, made, swish) {
+    if (t - hoop.lineAt < 3500 || Math.random() < 0.35) return;
+    const fan = hoopFans(1)[0];
+    if (!fan) return;
+    hoop.lineAt = t;
+    const lines = made ? (swish ? ['Swish! 🏀', 'Nothing but net!', 'Splash!'] : ['Bucket!', 'Off the glass!', 'And one!']) : ['Brick! 🧱', 'So close!', 'Off the rim…', 'Airball!'];
+    say(fan, lines[Math.floor(Math.random() * lines.length)], made ? 'done' : 'reply');
+  }
+
+  function hoopText(x, y, text, color, big) {
+    hoop.texts.push({ x, y, text, color, born: now(), big: !!big });
+    if (hoop.texts.length > 6) hoop.texts.shift();
+  }
+
+  function scoreBasket(b, t) {
+    b.scored = true;
+    const swish = !b.touched;
+    hoop.netAt = t;
+    hoop.moveSpot = true;
+    hoop.streak++;
+    const fire = hoop.streak > 3;
+    let pts = (swish ? 3 : 2) + (b.spot && b.spot.deep ? 1 : 0);
+    if (fire) pts *= 2;
+    hoopSound(swish ? 'swish' : 'score');
+    if (swish) setTimeout(() => hoopSound('score'), 120);
+    const label = (fire ? '🔥 ' : '') + (swish ? 'Swish! ' : '') + '+' + pts;
+    hoopText(HX, HOOP.rimY - 6, hoop.game ? label : hoop.streak >= 3 ? `${label} · ${hoop.streak} in a row` : label, fire ? '#ff9f43' : swish ? '#7fe3a0' : '#ffffff');
+    if (hoop.game) {
+      hoop.game.score += pts;
+      hoop.game.made++;
+    }
+    hoopRemark(t, true, swish);
+  }
+
+  function missBall(b, t) {
+    if (b.missed || b.scored) return;
+    b.missed = true;
+    if (hoop.streak >= 3) hoopText(HX, HOOP.rimY - 6, 'Streak over', '#c9cfdd');
+    hoop.streak = 0;
+    hoopRemark(t, false, false);
+    // The cat can't resist a loose ball.
+    if (features.pet && pet.mode !== 'cheer' && pet.mode !== 'sleep' && Math.random() < 0.3) {
+      setTimeout(() => {
+        if (!hoop.balls.includes(b)) return;
+        petGo([Math.max(0, Math.min(COLS - 1, Math.floor(b.x / T))), Math.max(3, Math.min(ROWS - 1, Math.floor(b.y / T)))], null, 45);
+      }, 300);
+    }
+  }
+
+  function hoopStep(t, dt) {
+    if (!features.hoops) {
+      if (hoop.game) endShootout(true);
+      hoop.balls.length = 0;
+      aim = null;
+      return;
+    }
+    if (hoop.game && t >= hoop.game.until) endShootout(false);
+    if (!readyBall() && t >= hoop.nextSpawnAt) {
+      // Practice: after a basket, try another spot; after a miss, the same one again.
+      spawnBall(t, hoop.game || hoop.moveSpot ? null : hoop.spot);
+      hoop.moveSpot = false;
+    }
+    // Small fixed steps, so a throw flies the same arc whatever the frame rate.
+    const n = Math.min(16, Math.max(1, Math.ceil(dt * 120)));
+    for (let k = 0; k < n; k++) moveBalls(t, dt / n);
+    renderHoopHud(t);
+  }
+
+  function moveBalls(t, dt) {
+    const left = (PART_X + 1) * T + 3;
+    const right = WORLD_W - 5;
+    for (let i = hoop.balls.length - 1; i >= 0; i--) {
+      const b = hoop.balls[i];
+      if (b.state === 'ready') continue;
+      if (b.state === 'roll') {
+        // Rolling back out from the wall, slowing down, then gone.
+        b.d = Math.max(0, b.d - 0.7 * dt);
+        b.x += b.vx * dt;
+        b.vx *= 1 - 1.5 * dt;
+        b.y = shadowY(b);
+        if (b.x < left || b.x > right) b.vx = -b.vx;
+        if (t - b.rolledAt > 1800) hoop.balls.splice(i, 1);
+        continue;
+      }
+      const py = b.y;
+      b.vy += HOOP_G * dt;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      if (b.x < left) (b.x = left), (b.vx = Math.abs(b.vx) * 0.6);
+      if (b.x > right) (b.x = right), (b.vx = -Math.abs(b.vx) * 0.6);
+      if (!b.atWall) {
+        b.d = Math.max(b.d, Math.min(1, (b.spawnY - b.y) / (b.spawnY - HOOP.rimY)));
+        if (b.y <= HOOP.rimY) (b.atWall = true), (b.d = 1);
+      }
+      if (b.atWall && !b.scored) {
+        // Backboard: rising fast into it, the ball bangs off and drops.
+        if (b.vy < -110 && Math.abs(b.x - HX) <= 12 && b.y >= HOOP.boardTop && b.y <= HOOP.boardBottom) {
+          b.vy = Math.abs(b.vy) * 0.3;
+          b.vx = b.vx * 0.6 + (Math.random() - 0.5) * 20;
+          b.touched = true;
+          hoopSound('board');
+        }
+        if (b.vy > 0) {
+          // Rim: its two ends are small posts the ball can bounce off.
+          for (const ex of [HX - HOOP.rimHalf, HX + HOOP.rimHalf]) {
+            const nx = b.x - ex;
+            const ny = b.y - HOOP.rimY;
+            const dist = Math.hypot(nx, ny);
+            const min = 3.2;
+            if (dist > 0 && dist < min) {
+              const ux = nx / dist;
+              const uy = ny / dist;
+              const vn = b.vx * ux + b.vy * uy;
+              if (vn < 0) {
+                b.vx -= 1.55 * vn * ux;
+                b.vy -= 1.55 * vn * uy;
+                b.vx += (Math.random() - 0.5) * 12;
+                b.touched = true;
+                if (t - (b.clangAt || 0) > 120) hoopSound('rim'), (b.clangAt = t);
+              }
+              b.x = ex + ux * min;
+              b.y = HOOP.rimY + uy * min;
+            }
+          }
+          // Through the hoop: down across the rim, between the posts.
+          if (py < HOOP.rimY && b.y >= HOOP.rimY && Math.abs(b.x - HX) < HOOP.rimHalf - 1.5) {
+            scoreBasket(b, t);
+            b.vx *= 0.3;
+          }
+        }
+      }
+      // Floor: bounce a couple of times, then roll back out.
+      const floor = shadowY(b);
+      if (b.vy > 0 && b.y >= floor) {
+        b.y = floor;
+        if (!b.scored) missBall(b, t);
+        b.bounces++;
+        if (Math.abs(b.vy) > 40 && b.bounces < 4) {
+          b.vy = -Math.abs(b.vy) * 0.45;
+          b.vx *= 0.8;
+          if (t - (b.bounceAt || 0) > 90) hoopSound('bounce'), (b.bounceAt = t);
+        } else {
+          b.state = 'roll';
+          b.rolledAt = t;
+          b.vx = b.vx * 0.5 + (Math.random() - 0.5) * 30;
+        }
+      }
+      if (t - b.born > 6000) hoop.balls.splice(i, 1);
+    }
+  }
+
+  /** Where a ball's shadow is: from its spot out on the floor to the foot of the wall. */
+  function shadowY(b) {
+    return b.spawnY + (WALL_FLOOR - b.spawnY) * b.d;
+  }
+
+  /** The hoop on the wall: backboard, rim and net (drawn again over a ball dropping through). */
+  function drawHoop(t, front) {
+    if (!features.hoops) return;
+    const R = (x, y, w, h, c) => {
+      wctx.fillStyle = c;
+      wctx.fillRect(x, y, w, h);
+    };
+    if (!front) {
+      R(HX - 12, HOOP.boardTop, 24, HOOP.boardBottom - HOOP.boardTop, '#c9ced8');
+      R(HX - 11, HOOP.boardTop + 1, 22, HOOP.boardBottom - HOOP.boardTop - 2, '#f4f6fa');
+      R(HX - 5, HOOP.boardTop + 8, 10, 1, '#e5584f');
+      R(HX - 5, HOOP.boardTop + 8, 1, 7, '#e5584f');
+      R(HX + 4, HOOP.boardTop + 8, 1, 7, '#e5584f');
+      R(HX - 2, HOOP.boardBottom, 4, HOOP.rimY - HOOP.boardBottom, '#5c6273');
+    }
+    // net: a mesh narrowing downwards; it flicks after a basket
+    const flick = t - hoop.netAt < 450 ? Math.round(Math.sin((t - hoop.netAt) / 40) * 1.2) : 0;
+    wctx.fillStyle = 'rgba(233,237,245,0.85)';
+    for (let k = 0; k < HOOP.netBottom - HOOP.rimY - 1; k++) {
+      const w = 15 - Math.round(k * 0.8);
+      const x0 = HX - Math.floor(w / 2) + (k > 3 ? flick : 0);
+      for (let x = x0 + (k % 2); x <= x0 + w - 1; x += 2) wctx.fillRect(x, HOOP.rimY + 2 + k, 1, 1);
+      wctx.fillRect(x0, HOOP.rimY + 2 + k, 1, 1);
+      wctx.fillRect(x0 + w - 1, HOOP.rimY + 2 + k, 1, 1);
+    }
+    R(HX - HOOP.rimHalf - 1, HOOP.rimY, HOOP.rimHalf * 2 + 2, 2, '#d9531e');
+    R(HX - HOOP.rimHalf - 1, HOOP.rimY, HOOP.rimHalf * 2 + 2, 1, '#ff7d4a');
+  }
+
+  function drawBall(b, t) {
+    const small = b.d > 0.55;
+    const spr = ballSprite(small ? 'small' : 'big');
+    const fire = hoop.streak >= 3 && b.state === 'fly';
+    if (fire) {
+      for (let k = 1; k <= 3; k++) {
+        wctx.fillStyle = k === 1 ? 'rgba(255,209,102,0.7)' : k === 2 ? 'rgba(255,140,60,0.5)' : 'rgba(239,71,111,0.35)';
+        wctx.fillRect(Math.round(b.x - b.vx * 0.012 * k) - 1, Math.round(b.y - b.vy * 0.012 * k) - 3, 2, 2);
+      }
+    }
+    // the ball rests on (or flies above) its shadow
+    const sy = Math.round(shadowY(b));
+    const sw = small ? 4 : 6;
+    wctx.fillStyle = 'rgba(0,0,0,0.25)';
+    wctx.fillRect(Math.round(b.x) - sw / 2, sy, sw, 1);
+    wctx.drawImage(spr, Math.round(b.x - spr.width / 2), Math.round(b.y - spr.height));
+  }
+
+  /** Overlay pass: flying balls, the aim preview, and the rim and net over a ball going through. */
+  function drawHoopOverlay(t) {
+    if (!features.hoops) return;
+    let through = false;
+    for (const b of hoop.balls) {
+      if (b.state === 'ready') continue;
+      drawBall(b, t);
+      if (Math.abs(b.x - HX) < 12 && b.y > HOOP.rimY - 2 && b.y < HOOP.netBottom + 4 && b.atWall) through = true;
+    }
+    if (through) drawHoop(t, true);
+    const v = aimVelocity();
+    if (aim && v) {
+      // The first part of the arc, so there is still some skill in it.
+      let x = aim.ball.x;
+      let y = aim.ball.y - 4;
+      let vx = v.vx;
+      let vy = v.vy;
+      for (let i = 0; i < 9; i++) {
+        const step = 0.055;
+        vy += HOOP_G * step;
+        x += vx * step;
+        y += vy * step;
+        wctx.fillStyle = `rgba(255,255,255,${0.85 - i * 0.08})`;
+        wctx.fillRect(Math.round(x), Math.round(y), 1, 1);
+      }
+      // the pull: a line back to the pointer
+      const pull = Math.min(1, Math.hypot(v.vx, v.vy) / (AIM_MAX * AIM_POWER));
+      wctx.fillStyle = pull > 0.85 ? 'rgba(239,71,111,0.8)' : 'rgba(255,209,102,0.8)';
+      const n = 6;
+      for (let i = 1; i <= n; i++) {
+        const k = i / n;
+        wctx.fillRect(Math.round(aim.ball.x + (aim.to.x - aim.ball.x) * k * pull), Math.round(aim.ball.y - 4 + (aim.to.y - aim.ball.y + 4) * k * pull), 1, 1);
+      }
+    }
+  }
+
+  /** "+3", "Swish!", "New best": floating text in screen space, crisp at any zoom. */
+  function drawHoopTexts(t) {
+    for (let i = hoop.texts.length - 1; i >= 0; i--) {
+      const p = hoop.texts[i];
+      const age = t - p.born;
+      const life = p.big ? 2600 : 1300;
+      if (age > life) {
+        hoop.texts.splice(i, 1);
+        continue;
+      }
+      const s = screenOf(p.x, p.y - (age / life) * 12);
+      const px = Math.round(Math.max(10, Math.min(p.big ? 22 : 16, zoom * (p.big ? 5 : 3.6) / dpr)) * dpr);
+      ctx.font = `800 ${px}px ${uiFont}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.globalAlpha = age > life - 400 ? (life - age) / 400 : 1;
+      ctx.lineWidth = Math.max(2, px / 5);
+      ctx.strokeStyle = 'rgba(20,18,30,0.85)';
+      ctx.strokeText(p.text, s.x, s.y);
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, s.x, s.y);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // The shootout scoreboard, a pill at the bottom of the office.
+  let hoopHud = null;
+  let hoopHudSig = '';
+  function renderHoopHud(t) {
+    const g = hoop.game;
+    const showFinal = !g && hoop.final && t - hoop.endedAt < 5000;
+    const sig = g ? `g|${Math.ceil((g.until - t) / 1000)}|${g.score}|${hoop.streak >= 3}` : showFinal ? 'f' : '';
+    if (sig === hoopHudSig) return;
+    hoopHudSig = sig;
+    if (!sig) {
+      if (hoopHud) hoopHud.hidden = true;
+      return;
+    }
+    if (!hoopHud) {
+      hoopHud = document.createElement('div');
+      hoopHud.id = 'hoopHud';
+      hoopHud.setAttribute('role', 'status');
+      hoopHud.addEventListener('click', (e) => {
+        if (e.target.closest('[data-hoop="stop"]')) endShootout(true);
+        if (e.target.closest('[data-hoop="again"]')) startShootout();
+      });
+      document.body.appendChild(hoopHud);
+    }
+    hoopHud.hidden = false;
+    if (g) {
+      const left = Math.max(0, Math.ceil((g.until - t) / 1000));
+      hoopHud.innerHTML = `<span>🏀 Shootout</span><b>${g.score} pts</b><span class="${left <= 5 ? 'hot' : ''}">0:${String(left).padStart(2, '0')}</span>${hoop.streak >= 3 ? '<span class="fire">🔥 on fire ×2</span>' : ''}<span class="dim">best ${hoop.best}</span><button type="button" data-hoop="stop">Stop</button>`;
+    } else {
+      const f = hoop.final;
+      hoopHud.innerHTML = `<span>🏀 ${f.best ? 'New best!' : 'Time!'}</span><b>${f.score} pts</b><span class="dim">${f.made} of ${f.shots} in · best ${hoop.best}</span><button type="button" data-hoop="again">Play again</button>`;
+    }
+  }
+
+  function showBallTip(e) {
+    tip.innerHTML = `<div class="tip-title">🏀 Shoot some hoops</div><div class="tip-hint">Drag back from the ball, then let go to shoot. Swish = 3, off the rim or the glass = 2, the far spots +1, three in a row and you're on fire</div>`;
+    placeTip(e);
+  }
+
+  function showHoopTip(e) {
+    const g = hoop.game;
+    tip.innerHTML = `<div class="tip-title">Hoop</div><div class="tip-sub">${g ? `Shootout: ${g.score} pts` : `Best shootout: ${hoop.best} pts`}</div><div class="tip-hint">${g ? 'Keep shooting! Esc stops' : 'Click for a 30-second shootout'}</div>`;
+    placeTip(e);
+  }
+
+  window.addEventListener('mousemove', (e) => {
+    if (aim) aim.to = worldNear(e, aim.ball.x);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (aim) aim = null;
+    else if (hoop.game) endShootout(true);
+  });
+
   // ------------------------------------------------------------------ task board
 
   const TODO_COLOR = { done: '#7fd38f', active: '#ffb347', pending: '#fff0a0', failed: '#ef6b62' };
@@ -5812,6 +6349,7 @@
     }
     for (const [id, actor] of actors) if (actor.gone) actors.delete(id);
     petStep(t, dt);
+    hoopStep(t, dt);
     if (Math.floor(t / 250) !== Math.floor((t - dt * 1000) / 250)) {
       if (card) updateCardCountdown();
       if (chat) updateChatCountdown();
@@ -5831,6 +6369,7 @@
     blitWorld();
     drawTeamLines(t);
     drawLabels(t);
+    drawHoopTexts(t);
     drawSpeech(t);
     requestAnimationFrame(frame);
   }
@@ -5854,6 +6393,9 @@
     confetti,
     celebrate,
     RESOURCES,
+    hoop,
+    HOOP,
+    startShootout,
     /** Is the background music playing (scheduler running)? */
     musicPlaying: () => !!music.timer,
     tone,

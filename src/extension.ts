@@ -46,6 +46,7 @@ const FEATURES: Record<string, boolean> = {
   showExternalSessions: true,
   approveFromOffice: false,
   pet: true,
+  hoops: true,
   showOnSessionStart: false,
 };
 

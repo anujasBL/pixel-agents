@@ -2,7 +2,7 @@
   "name": "pixel-hq",
   "displayName": "Pixel HQ for Claude Code",
   "description": "A pixel-art office where your Claude Code agents come to life as animated characters.",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "publisher": "semindra-labs",
   "license": "MIT",
   "repository": {
@@ -297,6 +297,11 @@
           "type": "boolean",
           "default": true,
           "description": "An office cat that wanders around, naps, and cheers when tests pass."
+        },
+        "pixelOffice.hoops": {
+          "type": "boolean",
+          "default": true,
+          "description": "A basketball hoop in the lounge: drag back from the ball and let go to shoot, or click the hoop for a 30-second shootout."
         },
         "pixelOffice.showOnSessionStart": {
           "type": "boolean",
