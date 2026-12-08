@@ -482,7 +482,10 @@
     showExternalSessions: true,
     approveFromOffice: false,
     pet: true,
+    showOnSessionStart: false,
   };
+  /** Claude Code has the /pixel-hq command from this extension. */
+  let slashCommand = false;
   /** Number settings (pixelOffice.<key>), sent with 'init': volume 0-100, minutes a lead waits at its desk for work. */
   const numbers = { volume: 70, leadWaitMinutes: 5 };
   let agents = [];
@@ -4006,6 +4009,8 @@
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
     { section: 'Control' },
     { key: 'approveFromOffice', name: 'Approve from the office', desc: 'Answer permission requests here. While the office is visible, Claude waits up to 30 s for you before asking in the chat. Needs the hooks' },
+    { section: 'Claude Code' },
+    { key: 'showOnSessionStart', name: 'Show the office when a session starts', desc: 'Without taking focus. In the panel, sessions started in a terminal are skipped' },
   ];
   const settingsBtn = document.getElementById('settingsBtn');
   const settingsMenu = document.getElementById('settingsMenu');
@@ -4035,7 +4040,7 @@
       }
     }
   }
-  const menuSig = () => JSON.stringify(features) + '|' + numbers.leadWaitMinutes;
+  const menuSig = () => JSON.stringify(features) + '|' + numbers.leadWaitMinutes + '|' + slashCommand;
   let renderedMenuSig = '';
   function renderSettingsMenu() {
     renderedMenuSig = menuSig();
@@ -4070,6 +4075,16 @@
       };
       settingsMenu.appendChild(b);
     }
+    const slash = document.createElement('button');
+    slash.type = 'button';
+    slash.className = 'menu-link';
+    slash.textContent = slashCommand ? 'Remove /pixel-hq from Claude Code' : 'Add /pixel-hq to Claude Code…';
+    slash.title = 'Type /pixel-hq in Claude Code to show the office (or /pixel-hq window, dock, report, record)';
+    slash.onclick = () => {
+      settingsMenu.hidden = true;
+      vscode.postMessage({ type: slashCommand ? 'uninstallSlashCommand' : 'installSlashCommand' });
+    };
+    settingsMenu.appendChild(slash);
     const rep = document.createElement('button');
     rep.type = 'button';
     rep.className = 'menu-link';
@@ -5025,6 +5040,7 @@
           }
         }
         hooksBtn.hidden = !!m.hooks;
+        slashCommand = !!m.slashCommand;
         if (m.orientation) setOrientation(m.orientation);
         applyFeatures();
         break;

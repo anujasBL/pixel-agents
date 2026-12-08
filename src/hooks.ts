@@ -145,9 +145,10 @@ export function cleanOldDecisions(): void {
   }
 }
 
-function nodeAvailable(): Promise<boolean> {
+export function nodeAvailable(): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile('node', ['--version'], { timeout: 5000, shell: process.platform === 'win32' }, (err) => resolve(!err));
+    // One command string: with a shell, separate arguments are deprecated (DEP0190).
+    execFile('node --version', [], { timeout: 5000, shell: true }, (err) => resolve(!err));
   });
 }
 

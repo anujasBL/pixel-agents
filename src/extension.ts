@@ -3,6 +3,7 @@ import { homedir } from 'os';
 import * as vscode from 'vscode';
 import { AgentManager, PALETTE_COUNT } from './agentManager';
 import { agentLabel, assignDepartments, Department, listAgentDefs } from './agents';
+import { installSlashCommand, refreshSlashCommand, slashCommandInstalled, uninstallSlashCommand } from './claudeCommand';
 import { cleanOldDecisions, hooksInstalled, installHooks, uninstallHooks, writeOfficePresence } from './hooks';
 import { OfficeNotifier } from './notify';
 import { AgentView } from './types';
@@ -45,6 +46,7 @@ const FEATURES: Record<string, boolean> = {
   showExternalSessions: true,
   approveFromOffice: false,
   pet: true,
+  showOnSessionStart: false,
 };
 
 function officeFeatures(): Record<string, boolean> {
@@ -379,6 +381,33 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
     if (this.view) this.view.webview.html = this.awayHtml(this.view.webview);
   }
 
+  get inOwnWindow(): boolean {
+    return !!this.panel;
+  }
+
+  /** A link from outside (Claude Code's /pixel-hq): vscode://semindra-labs.pixel-hq/<action>. */
+  async openFromUri(uri: vscode.Uri): Promise<void> {
+    switch (uri.path.replace(/^\/+|\/+$/g, '').toLowerCase()) {
+      case 'window':
+        return this.openInNewWindow();
+      case 'dock':
+        return this.dock();
+      case 'report':
+        return this.showReport();
+      case 'record':
+        return this.recordGif();
+      default:
+        return this.show();
+    }
+  }
+
+  /** Bring the office into view without taking the keyboard (the first time in a window it has to take it once). */
+  async showQuietly(): Promise<void> {
+    if (this.panel) this.panel.reveal(undefined, true);
+    else if (this.view) this.view.show(true);
+    else await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+  }
+
   /** Bring the office into view, wherever it runs. */
   async show(): Promise<void> {
     if (this.panel) this.panel.reveal(undefined, false);
@@ -432,6 +461,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
       numbers: officeNumbers(),
       orientation: officeOrientation(),
       hooks: hooksInstalled(this.context.extensionUri),
+      slashCommand: slashCommandInstalled(),
       palettes: PALETTE_COUNT,
     });
   }
@@ -570,6 +600,14 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
         break;
       case 'installHooks':
         await installHooks(this.context.extensionUri);
+        this.postInit();
+        break;
+      case 'installSlashCommand':
+        await installSlashCommand(this.context.extensionUri);
+        this.postInit();
+        break;
+      case 'uninstallSlashCommand':
+        await uninstallSlashCommand();
         this.postInit();
         break;
     }
@@ -736,7 +774,31 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('pixelOffice.openSettings', () => openSettings(context)),
     vscode.commands.registerCommand('pixelOffice.installHooks', () => installHooks(context.extensionUri)),
     vscode.commands.registerCommand('pixelOffice.uninstallHooks', () => uninstallHooks()),
+    vscode.commands.registerCommand('pixelOffice.installSlashCommand', () => installSlashCommand(context.extensionUri)),
+    vscode.commands.registerCommand('pixelOffice.uninstallSlashCommand', () => uninstallSlashCommand()),
+    vscode.window.registerUriHandler({ handleUri: (uri) => provider.openFromUri(uri) }),
+    manager.onDidChange(showOnNewSession(provider)),
   );
+  refreshSlashCommand(context.extensionUri);
+}
+
+/**
+ * pixelOffice.showOnSessionStart: a session that starts brings the office into view, without taking focus.
+ * Sessions already running when VS Code starts don't count. With the office in the panel, a session typed
+ * into a terminal is skipped: showing the office would switch the panel away from that terminal.
+ */
+function showOnNewSession(provider: OfficeViewProvider): (agents: AgentView[]) => void {
+  const seen = new Set<string>();
+  const since = Date.now();
+  return (agents) => {
+    const fresh = agents.filter((a) => !seen.has(a.id));
+    for (const a of agents) seen.add(a.id);
+    if (!fresh.length || Date.now() - since < 20_000) return;
+    if (!vscode.workspace.getConfiguration('pixelOffice').get<boolean>('showOnSessionStart', false)) return;
+    if (provider.isVisible) return;
+    if (!provider.inOwnWindow && fresh.every((a) => a.channel === 'terminal')) return;
+    void provider.showQuietly();
+  };
 }
 
 export function deactivate(): void {

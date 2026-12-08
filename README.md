@@ -339,8 +339,8 @@ the tests passed ("Ada finished: changed 3 files (+57 −12), tests passed ✓")
 
 The ⚙ button in the toolbar opens these settings: a volume slider; switches for the chime, action tones,
 background music, speech bubbles, the leads table, day and night, paper planes, rockets and confetti,
-the office cat, sessions started elsewhere and approving from the office; how long a lead waits for more
-work; and a link to today's report.
+the office cat, sessions started elsewhere, approving from the office and showing the office when a session
+starts; how long a lead waits for more work; and links to add the `/pixel-hq` command and to today's report.
 Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
 opens the full list.
 
@@ -361,6 +361,30 @@ To put the office back in the panel, close the window, click the toolbar button 
 **Pixel HQ: Move Office Back to the Panel**. If you restart VS Code with the window open, VS Code reopens it.
 The window needs desktop VS Code 1.90 or later. Where floating windows are not available, such as VS Code in
 a browser, the office opens as an editor tab instead.
+
+### Open it from Claude Code
+
+Choose **Add /pixel-hq to Claude Code…** in the ⚙ menu (or run **Pixel HQ: Add the /pixel-hq Command to
+Claude Code**). Then, in any Claude Code session, in a terminal or the chat panel:
+
+| Type | To |
+| --- | --- |
+| `/pixel-hq` | show the office |
+| `/pixel-hq window` | open it in a window of its own |
+| `/pixel-hq dock` | put it back in the panel |
+| `/pixel-hq report` | open today's report |
+| `/pixel-hq record` | record a GIF of the office |
+
+It adds `~/.claude/commands/pixel-hq.md` and a small Node script in `~/.pixel-office`. The command runs only
+that script, which hands a `vscode://semindra-labs.pixel-hq/…` link to VS Code. Claude then answers with one short
+line, so each use is a tiny turn. The first time, VS Code asks whether Pixel HQ may open the link. Remove the
+command from the same menu, or with **Pixel HQ: Remove the /pixel-hq Command from Claude Code**.
+
+The links work on their own too, e.g. `code --open-url vscode://semindra-labs.pixel-hq/report` from any terminal.
+
+To have the office come up by itself, turn on **Show the office when a session starts** (⚙ menu, or
+`pixelOffice.showOnSessionStart`). It doesn't take focus. With the office in the panel, sessions started in a
+terminal are skipped, so the panel stays on that terminal.
 
 ### Going home
 
@@ -461,6 +485,7 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 | `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes, confetti when tests pass |
 | `pixelOffice.pet` | `true` | Pixel, the office cat |
 | `pixelOffice.notifications` | `whenHidden` | VS Code notifications for approvals, questions and finished turns: `whenHidden`, `always` or `off` |
+| `pixelOffice.showOnSessionStart` | `false` | Bring the office into view, without taking focus, when a Claude Code session starts |
 | `pixelOffice.approveFromOffice` | `false` | Answer permission requests in the office while it's visible (needs hooks) |
 | `pixelOffice.approvalWaitSeconds` | `30` | How long a request waits for you in the office (5–110 s) before Claude Code asks |
 | `pixelOffice.contextWindow` | `0` | Context window for the meter; `0` = auto (200k / 1M) |
@@ -469,8 +494,8 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 
 ```bash
 npm install
-npm run package          # compiles and produces pixel-hq-<version>.vsix
-code --install-extension pixel-hq-<version>.vsix
+npm run package          # compiles and produces releases/pixel-hq-<version>.vsix
+code --install-extension releases/pixel-hq-<version>.vsix
 ```
 
 Then open the **Pixel HQ** tab in the bottom panel (or run **Pixel HQ: Show Office**). To give it a window
