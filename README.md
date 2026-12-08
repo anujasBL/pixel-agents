@@ -7,6 +7,24 @@ needs your approval, and heads back to the lounge when it's done.
 
 ![Pixel HQ: agents at work in the office while others relax in the lounge](docs/media/overview.gif)
 
+## Getting started
+
+1. **Have Claude Code ready.** Pixel HQ shows your Claude Code sessions; it doesn't run Claude itself.
+   Sessions from the Claude Code extension show up on their own. To launch agents from the office,
+   the `claude` command needs to work in a terminal.
+2. **Open the office.** Pixel HQ lives in the **bottom panel**, next to Terminal and Problems. After
+   installing, open it in any of these ways:
+   - **View → Open View…**, type **Pixel HQ** and press Enter;
+   - the Command Palette (`Ctrl+Shift+P`, or `Cmd+Shift+P` on macOS) → **Pixel HQ: Show Office**;
+   - show the panel (`Ctrl+J`, or `Cmd+J` on macOS) and click its **Pixel HQ** tab;
+   - once agents are around, click the robot count in the status bar.
+3. **Put your agents to work.** Click **+ Agent** to start a new Claude Code session in a terminal, or just
+   use Claude Code as usual: every session for the open workspace walks into the office.
+4. **Optional: precise status.** Click **Precise status** in the toolbar to install small Claude Code hooks,
+   so the office knows exactly when an agent is waiting for your approval (see [below](#precise-status-optional-hooks)).
+
+Tip: drag the **Pixel HQ** tab into the side bar if you'd rather have the office beside your code.
+
 ## Features
 
 ### Launch agents from the office
@@ -270,6 +288,18 @@ music, generated on the fly. The speaker button in the toolbar mutes everything 
 volume, scroll over the speaker button or use the slider in the ⚙ menu. Volume 70 is the default, and 100 is
 about twice as loud.
 
+### Its own window
+
+To give the office a window of its own, click the pop-out button at the right end of the toolbar, the
+window icon in the panel's title bar, or run **Pixel HQ: Open in New Window**. You can move that window
+to another monitor or maximise it. Everything still works there: chat, approvals, the agent card, settings
+and sounds. While it is open, the panel shows a note with **Show window** and **Bring it back**.
+
+To put the office back in the panel, close the window, click the toolbar button again, or run
+**Pixel HQ: Move Office Back to the Panel**. If you restart VS Code with the window open, VS Code reopens it.
+The window needs desktop VS Code 1.90 or later. Where floating windows are not available, such as VS Code in
+a browser, the office opens as an editor tab instead.
+
 ### Going home
 
 ![A lead says goodbye and walks out of the exit](docs/media/going-home.gif)
@@ -379,7 +409,8 @@ npm run package          # compiles and produces pixel-hq-<version>.vsix
 code --install-extension pixel-hq-<version>.vsix
 ```
 
-Then open the **Pixel HQ** tab in the bottom panel (or run **Pixel HQ: Show Office**).
+Then open the **Pixel HQ** tab in the bottom panel (or run **Pixel HQ: Show Office**). To give it a window
+of its own, run **Pixel HQ: Open in New Window**.
 
 ### Develop
 

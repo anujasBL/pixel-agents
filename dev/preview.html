@@ -26,6 +26,7 @@
     <button id="zoomOut" class="icon">−</button>
     <button id="zoomFit" class="icon">⤢</button>
     <button id="zoomIn" class="icon">+</button>
+    <button id="popBtn" class="icon"></button>
   </div>
   <div id="stage">
     <canvas id="office"></canvas>
@@ -42,7 +43,8 @@
   document.body.dataset.orientation = sessionStorage.getItem('orientation') || 'auto';
   window.previewFeatures = Object.assign({ muted: false, sound: false, actionTones: true, music: false, speechBubbles: true, leadTable: true, dayNight: true, effects: true, showExternalSessions: true, approveFromOffice: true }, JSON.parse(sessionStorage.getItem('features') || '{}'));
   window.previewNumbers = Object.assign({ volume: 70, leadWaitMinutes: 5 }, JSON.parse(sessionStorage.getItem('numbers') || '{}'));
-  document.body.dataset.leadTable =window.previewFeatures.leadTable ? 'on' : 'off';
+  document.body.dataset.host = sessionStorage.getItem('host') || 'panel';
+  document.body.dataset.leadTable = window.previewFeatures.leadTable ? 'on' : 'off';
 </script>
 <div id="launcher" hidden>
   <form id="launchForm" class="dialog">
@@ -188,6 +190,7 @@
       }
       if (m.type === 'openSettings') alert('Would open Settings filtered to @ext:local.pixel-office');
       if (m.type === 'reload') location.reload();
+      if (m.type === 'popOut' || m.type === 'dock') { sessionStorage.setItem('host', m.type === 'popOut' ? 'window' : 'panel'); location.reload(); }
       if (m.type === 'openChat') {
         fake.chatOpen = m.id;
         setTimeout(() => post({ type: 'chat', id: m.id, reset: true, entries: fakeChat(m.id) }), 150);

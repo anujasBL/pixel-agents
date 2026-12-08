@@ -2,7 +2,7 @@
   "name": "pixel-hq",
   "displayName": "Pixel HQ for Claude Code",
   "description": "A pixel-art office where your Claude Code agents come to life as animated characters.",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "publisher": "semindra-labs",
   "license": "MIT",
   "repository": {
@@ -30,7 +30,8 @@
   "icon": "media/icon.png",
   "main": "./out/extension.js",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onWebviewPanel:pixelOffice.window"
   ],
   "contributes": {
     "viewsContainers": {
@@ -62,6 +63,18 @@
         "command": "pixelOffice.show",
         "title": "Show Office",
         "category": "Pixel HQ"
+      },
+      {
+        "command": "pixelOffice.openInNewWindow",
+        "title": "Open in New Window",
+        "category": "Pixel HQ",
+        "icon": "$(multiple-windows)"
+      },
+      {
+        "command": "pixelOffice.dock",
+        "title": "Move Office Back to the Panel",
+        "category": "Pixel HQ",
+        "icon": "$(layout-panel)"
       },
       {
         "command": "pixelOffice.renameOffice",
@@ -104,6 +117,16 @@
           "command": "pixelOffice.newAgent",
           "when": "view == pixelOffice.view",
           "group": "navigation"
+        },
+        {
+          "command": "pixelOffice.openInNewWindow",
+          "when": "view == pixelOffice.view && !pixelOffice.inWindow",
+          "group": "navigation@8"
+        },
+        {
+          "command": "pixelOffice.dock",
+          "when": "view == pixelOffice.view && pixelOffice.inWindow",
+          "group": "navigation@8"
         },
         {
           "command": "pixelOffice.openSettings",

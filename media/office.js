@@ -3945,6 +3945,18 @@
     { passive: false },
   );
 
+  // Pop out: run the office in a VS Code window of its own, or move it back to the panel.
+  const popBtn = document.getElementById('popBtn');
+  if (popBtn) {
+    const inWindow = document.body.dataset.host === 'window';
+    popBtn.innerHTML = inWindow
+      ? '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M2.5 2.5h11v11h-11z"/><path fill="currentColor" d="M3 9.5h10v3.5H3z"/></svg>'
+      : '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.3" d="M5.5 2.5h8v8h-8zM10.5 10.5v3h-8v-8h3"/></svg>';
+    popBtn.title = inWindow ? 'Move the office back to the panel' : 'Open the office in a window of its own';
+    popBtn.setAttribute('aria-label', popBtn.title);
+    popBtn.onclick = () => vscode.postMessage({ type: inWindow ? 'dock' : 'popOut' });
+  }
+
   // ------------------------------------------------------------------ settings menu
 
   const FEATURE_ITEMS = [

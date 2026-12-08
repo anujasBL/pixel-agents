@@ -183,8 +183,19 @@ function rosterAgents(): { agents: RosterAgent[]; departments: Department[] } {
   return { agents, departments };
 }
 
-class OfficeViewProvider implements vscode.WebviewViewProvider {
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c);
+
+/** The office as an editor tab, moved into its own VS Code window. */
+const WINDOW_TYPE = 'pixelOffice.window';
+
+/**
+ * Runs the office in one of two hosts: the panel view, or an editor tab in a window of its own.
+ * Only one host runs the office at a time; while the window is open the panel shows a short note.
+ */
+class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPanelSerializer {
   private view?: vscode.WebviewView;
+  private panel?: vscode.WebviewPanel;
   private ready = false;
   private lastRoster = '';
   private openLauncherWhenReady = false;
@@ -217,46 +228,131 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  private get media(): vscode.Uri {
+    return vscode.Uri.joinPath(this.context.extensionUri, 'media');
+  }
+
+  /** The webview the office runs in right now. */
+  private get host(): vscode.Webview | undefined {
+    return this.panel ? this.panel.webview : this.view?.webview;
+  }
+
+  private get hostVisible(): boolean {
+    return this.panel ? this.panel.visible : !!this.view?.visible;
+  }
+
   /** The layout is fixed when the page loads: reload the page to switch. Characters are placed again at once. */
   private rerender(): void {
-    if (!this.view) return;
+    const host = this.host;
+    if (!host) return;
     this.ready = false;
     this.lastRoster = '';
-    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
-    this.view.webview.html = this.html(this.view.webview, media);
+    host.html = this.html(host, this.media, !!this.panel);
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    this.ready = false;
-    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
-    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
-    view.webview.html = this.html(view.webview, media);
+    view.webview.options = { enableScripts: true, localResourceRoots: [this.media] };
+    if (this.panel) view.webview.html = this.awayHtml(view.webview);
+    else {
+      this.ready = false;
+      view.webview.html = this.html(view.webview, this.media, false);
+    }
     this.updateTitle();
-    view.webview.onDidReceiveMessage((m) => this.onMessage(m));
+    view.webview.onDidReceiveMessage((m) => this.onMessage(m, view.webview));
     view.onDidChangeVisibility(() => this.updatePresence());
     view.onDidDispose(() => {
+      if (this.view !== view) return;
       this.view = undefined;
-      this.ready = false;
+      if (!this.panel) this.ready = false;
     });
   }
 
+  /** VS Code restores the office window after a restart: run the office there again. */
+  async deserializeWebviewPanel(panel: vscode.WebviewPanel): Promise<void> {
+    if (this.panel) {
+      panel.dispose(); // one office window is enough
+      return;
+    }
+    this.adoptPanel(panel);
+  }
+
+  /** Open the office as an editor tab and move it into a VS Code window of its own. */
+  async openInNewWindow(): Promise<void> {
+    if (this.panel) {
+      this.panel.reveal(undefined, false);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      WINDOW_TYPE,
+      officeName(),
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [this.media] },
+    );
+    this.adoptPanel(panel);
+    try {
+      await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+    } catch {
+      // No floating windows here (e.g. VS Code in a browser): the office stays an editor tab.
+    }
+  }
+
+  /** Close the office window: the office runs in the panel again. */
+  async dock(): Promise<void> {
+    if (this.panel) this.panel.dispose();
+    else await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+  }
+
+  private adoptPanel(panel: vscode.WebviewPanel): void {
+    this.panel = panel;
+    this.ready = false;
+    this.lastRoster = '';
+    panel.iconPath = vscode.Uri.joinPath(this.media, 'panel-icon.svg');
+    panel.webview.options = { enableScripts: true, localResourceRoots: [this.media] };
+    panel.webview.html = this.html(panel.webview, this.media, true);
+    panel.webview.onDidReceiveMessage((m) => this.onMessage(m, panel.webview));
+    panel.onDidChangeViewState(() => this.updatePresence());
+    panel.onDidDispose(() => {
+      if (this.panel !== panel) return;
+      this.panel = undefined;
+      this.ready = false;
+      this.manager.closeChat();
+      void vscode.commands.executeCommand('setContext', 'pixelOffice.inWindow', false);
+      if (this.view) {
+        this.lastRoster = '';
+        this.view.webview.html = this.html(this.view.webview, this.media, false);
+      }
+      this.updatePresence();
+    });
+    void vscode.commands.executeCommand('setContext', 'pixelOffice.inWindow', true);
+    this.updateTitle();
+    if (this.view) this.view.webview.html = this.awayHtml(this.view.webview);
+  }
+
+  /** Bring the office into view, wherever it runs. */
+  async show(): Promise<void> {
+    if (this.panel) this.panel.reveal(undefined, false);
+    else await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+  }
+
   async openLauncher(): Promise<void> {
-    if (this.view && this.ready) {
-      this.view.show(true);
+    if (this.host && this.ready) {
+      if (this.panel) this.panel.reveal(undefined, false);
+      else this.view?.show(true);
       this.post({ type: 'openLauncher' });
       return;
     }
     this.openLauncherWhenReady = true;
-    await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+    await this.show();
   }
 
   private post(msg: unknown): void {
-    if (this.view && this.ready) void this.view.webview.postMessage(msg);
+    const host = this.host;
+    if (host && this.ready) void host.postMessage(msg);
   }
 
   private postRoster(force = false): void {
-    if (!this.view || !this.ready) return;
+    if (!this.host || !this.ready) return;
     const { agents, departments } = rosterAgents();
     const json = JSON.stringify({ agents, departments });
     if (!force && json === this.lastRoster) return;
@@ -267,12 +363,13 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
   /** On only while the office is visible, the switch is on and the hooks are in place. */
   private updatePresence(): void {
     const config = vscode.workspace.getConfiguration('pixelOffice');
-    const on = !!this.view?.visible && config.get<boolean>('approveFromOffice', false) && hooksInstalled();
+    const on = this.hostVisible && config.get<boolean>('approveFromOffice', false) && hooksInstalled();
     writeOfficePresence(on, Math.max(5, Math.min(110, config.get<number>('approvalWaitSeconds', 30))));
   }
 
   private updateTitle(): void {
     if (this.view) this.view.title = officeName();
+    if (this.panel) this.panel.title = officeName();
   }
 
   private postInit(): void {
@@ -289,7 +386,15 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  private async onMessage(m: any): Promise<void> {
+  private async onMessage(m: any, from: vscode.Webview): Promise<void> {
+    // The note in the panel while the office has its own window.
+    if (m?.type === 'showWindow') {
+      this.panel?.reveal(undefined, false);
+      return;
+    }
+    if (m?.type === 'dock') return this.dock();
+    if (m?.type === 'popOut') return this.openInNewWindow();
+    if (from !== this.host) return; // a page that is being replaced
     switch (m?.type) {
       case 'ready':
         this.ready = true;
@@ -401,7 +506,55 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private html(webview: vscode.Webview, media: vscode.Uri): string {
+  /** What the panel shows while the office runs in its own window. */
+  private awayHtml(webview: vscode.Webview): string {
+    const nonce = randomBytes(16).toString('base64');
+    const csp = [
+      "default-src 'none'",
+      `img-src ${webview.cspSource}`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `script-src 'nonce-${nonce}'`,
+    ].join('; ');
+    const icon = webview.asWebviewUri(vscode.Uri.joinPath(this.media, 'panel-icon.svg')).toString();
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pixel HQ</title>
+<style>
+  body { display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0;
+    font: 13px var(--vscode-font-family); color: var(--vscode-foreground); }
+  .away { text-align: center; max-width: 360px; padding: 16px; }
+  .away img { width: 28px; height: 28px; opacity: 0.8; }
+  .away h2 { margin: 8px 0 4px; font-size: 14px; }
+  .away p { margin: 0 0 14px; opacity: 0.75; }
+  button { margin: 0 4px; padding: 5px 12px; border: 0; border-radius: 2px; cursor: pointer; font: inherit;
+    color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+  button:hover { background: var(--vscode-button-hoverBackground); }
+  button.secondary { color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); }
+  button.secondary:hover { background: var(--vscode-button-secondaryHoverBackground); }
+</style>
+</head>
+<body>
+<div class="away">
+  <img src="${icon}" alt="">
+  <h2>${escapeHtml(officeName())} is open in its own window</h2>
+  <p>Your agents keep working there. Close that window, or bring the office back here.</p>
+  <button id="show">Show window</button>
+  <button id="dock" class="secondary">Bring it back</button>
+</div>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  document.getElementById('show').onclick = () => vscode.postMessage({ type: 'showWindow' });
+  document.getElementById('dock').onclick = () => vscode.postMessage({ type: 'dock' });
+</script>
+</body>
+</html>`;
+  }
+
+  private html(webview: vscode.Webview, media: vscode.Uri, inWindow: boolean): string {
     const nonce = randomBytes(16).toString('base64');
     const uri = (f: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, f)).toString();
     const csp = [
@@ -419,7 +572,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
 <link rel="stylesheet" href="${uri('office.css')}">
 <title>Pixel HQ</title>
 </head>
-<body data-layout="${officeLayout()}" data-orientation="${officeOrientation()}" data-lead-table="${officeFeatures().leadTable ? 'on' : 'off'}">
+<body data-layout="${officeLayout()}" data-orientation="${officeOrientation()}" data-lead-table="${officeFeatures().leadTable ? 'on' : 'off'}" data-host="${inWindow ? 'window' : 'panel'}">
 <div id="app">
   <div id="toolbar">
     <button id="add" class="primary" title="Launch a new Claude Code agent">+ Agent</button>
@@ -433,6 +586,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider {
     <button id="zoomOut" class="icon" title="Zoom out">−</button>
     <button id="zoomFit" class="icon" title="Fit office to panel">⤢</button>
     <button id="zoomIn" class="icon" title="Zoom in">+</button>
+    <button id="popBtn" class="icon"></button>
   </div>
   <div id="stage">
     <canvas id="office"></canvas>
@@ -499,7 +653,10 @@ export function activate(context: vscode.ExtensionContext): void {
     status,
     manager.onDidChange(updateStatus),
     vscode.window.registerWebviewViewProvider(VIEW_ID, provider, { webviewOptions: { retainContextWhenHidden: true } }),
-    vscode.commands.registerCommand('pixelOffice.show', () => vscode.commands.executeCommand(`${VIEW_ID}.focus`)),
+    vscode.window.registerWebviewPanelSerializer(WINDOW_TYPE, provider),
+    vscode.commands.registerCommand('pixelOffice.show', () => provider.show()),
+    vscode.commands.registerCommand('pixelOffice.openInNewWindow', () => provider.openInNewWindow()),
+    vscode.commands.registerCommand('pixelOffice.dock', () => provider.dock()),
     vscode.commands.registerCommand('pixelOffice.newAgent', () => provider.openLauncher()),
     vscode.commands.registerCommand('pixelOffice.renameOffice', () => renameOffice()),
     vscode.commands.registerCommand('pixelOffice.changeLayout', () => pickOfficeLayout()),
