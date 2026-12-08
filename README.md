@@ -5,166 +5,284 @@ Agents waiting for you relax in the **lounge**; when you give one a task it hurr
 in the office, types while editing or running commands, reads while searching, raises a flag when it
 needs your approval, and heads back to the lounge when it's done.
 
+![Pixel HQ: agents at work in the office while others relax in the lounge](docs/media/overview.gif)
+
 ## Features
 
-- **Launch agents from the office.** Click **+ Agent**, pick a character, a name and a project folder.
-  A VS Code terminal opens running `claude --session-id <id>`, so each character is tied to its own session.
-- **Live activity.** Each character shows what its agent is doing:
-  - typing for Edit / Write / Bash, reading for Read / Grep / Glob / WebFetch
-  - a speech bubble with the current tool (pencil, magnifier, terminal, globe…)
-  - **amber `!`** with a pulsing desk when it needs your approval, **blue `?`** when it asks you a question
-  - **green ✓** when the turn is over and it's waiting for your next prompt
-- **Office and lounge.** Two rooms joined by a doorway. Busy agents (thinking, running tools, waiting
-  for approval) work at their own desk. A few seconds after a turn ends, the agent walks to the lounge
-  (sofas, armchairs, kitchen) and waits there for your next prompt. Newly launched agents start in the lounge.
-- **Going home.** When a session ends, its lead waves goodbye ("👋 going home") and walks out of the green exit in
-  the office's left wall. Unshipped commits still land in the outbox. Its desk is freed and forgotten:
-  a new session gets a fresh seat. A session ends when:
-  - its Pixel HQ terminal is closed;
-  - its Claude Code chat tab is closed (matched by the tab's title; if two open sessions share a title,
-    the idle timeout decides);
-  - Claude Code reports `SessionEnd` (needs **Precise status** hooks; also covers the sidebar and other terminals);
-  - otherwise, after `externalIdleMinutes` without activity.
-- **Subagents** spawned via the `Agent` tool appear as helpers at nearby desks and leave when done.
-  They are named after their agent type (`.claude/agents`), e.g. `acme-azure-devops-agent` →
-  "azure devops agent": a first segment shared by 3+ of your agents (a team prefix) is dropped.
-  The tooltip shows the full agent type and the task it was given.
-- **Lounge life.** The lounge (right room) has a sofa corner, a coffee bar with an espresso machine,
-  a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets and a pool table. Agents waiting
-  for a call wander off now and then: they brew a coffee (steam, then they carry the mug around), grab a
-  snack, play a racing game on the TV (a second agent often joins), play an arcade shooter, or shoot pool. Balls really roll,
-  bounce and drop into pockets. A call always wins: they drop everything and head to a desk.
-- **Leads.** Every Claude Code session is a lead: it wears a small gold crown, its name tag has a ★ and a
-  gold border, and its tooltip shows a ★ Lead badge plus the team currently working for it. Roster agents
-  and helpers it calls don't wear crowns; their tooltips say who they're working for.
-- **Leads table.** Leads sit together at a long table on a red rug below the department desks, with a
-  "★ LEADS" plate on its front: 8 seats that fill from the middle out. Helpers they call sit at the nearest
-  free desks. When the table is full, extra leads take a desk as before. Sessions started as a roster agent
-  (`--agent`) still sit with their department. Switch it off (`pixelOffice.leadTable`) for a shorter office.
-- **Speech bubbles.** Agents say what's going on beside their heads:
-  - a lead calling a teammate: "Hey devops agent, I need you!", and the teammate: "On it: <its task>";
-  - a teammate finishing: "Done! Here's my report", and the lead: "Thanks, devops agent!";
-  - a lead finishing its turn ("I'm done ✓", "Done. Your turn!"), asking for approval or with a question;
-  - test results ("Tests pass ✓", "Tests failed ✗ Fixing…"), a new session ("Hi! Ready when you are")
-    and one going home ("Bye! Going home 👋").
+### Launch agents from the office
 
-  Bubbles avoid each other: they flip to the other side of the head or stack higher.
-- **Sounds.** A chime when an agent needs you or finishes. Short action tones for calls, reports, commits,
-  pushes, compaction, test passes and failures, arrivals and goodbyes. Optional quiet lo-fi background
-  music, generated on the fly. The speaker button in the toolbar mutes everything at once.
-- **Agent roster.** Every custom agent in `.claude/agents` (and `~/.claude/agents`) is a character
-  waiting in the lounge, each with its own look. When a session calls one (the `Agent` tool with that
-  `subagent_type`), that character gets up, walks to its department's desks and works; when the task is
-  done it waves and walks back. Hover it to see who called it and the task; click a waiting agent to
-  start a session as that agent. Built-in agents (Explore, Plan, …) still appear as helpers.
-  `pixelOffice.agentRoster`: `all` (default), `project` or `off`.
-- **Departments.** The office's five desk columns are grouped into departments worked out from your
-  agents, e.g. Dev, QA, BA, UI & UX and Support. Each column has a coloured floor zone and a plaque on
-  the wall; hover a plaque to see its members and who is working. An agent's department comes from its
-  name (`qa-engineer` → QA, `trd-analyst` → BA, `ui-designer` → UI & UX), else from its description.
-  Only departments that have agents appear. With more than five, the specific ones fold into broader
-  ones: Security → QA, Architecture → BA, Data → Dev, DevOps and Docs & Release → Support. To choose
-  yourself, add `department: QA` to an agent's front matter or use `pixelOffice.departmentOverrides`.
-  Session leads take the back-row desks, so the front rows stay free for department agents.
-- **Rules cabinet & skills library.** In the office's back-right corner stand a filing cabinet and a
-  bookcase. When an agent loads a rule (CLAUDE.md, `.claude/rules`, memory) it gets up, pulls out a
-  cabinet drawer, carries a manila folder back to its seat and reads it. When it uses a skill it fetches
-  a gold manual from the bookcase the same way. Several rules loaded together are fetched in one trip.
-  Hover the cabinet or bookcase to see every rule or skill in use in the office and who has it.
-- **Office equipment.** Along the front wall stand a printer, a web globe and a "Ship it" outbox:
-  - **Printer**: when an agent writes a doc (`.md`, `.txt`, `.rst`, `.adoc`…) it walks over, the
-    pages feed out, and it brings back a printout that lies on its desk for a while. Hover the printer
-    for the recent print log.
-  - **Web globe**: while an agent searches or browses the web it stands at the globe, which spins fast
-    and sends out signal waves.
-  - **Ship it outbox**: each `git commit` is a parcel the agent carries to the outbox (even if its turn
-    has just ended). A `git push` launches a rocket from the outbox out through the window, taking the
-    parcels with it. Hover the outbox for the commits waiting to be pushed and the last push.
-  - **Whiteboard**: after 20 s of thinking without a break an agent goes to the whiteboard and fills a
-    fresh sheet with notes and a diagram (a light bulb when it's got it). If someone else has the board,
-    it paces beside its desk instead.
-- **At the desk.**
-  - **Tests**: a lamp on the monitor (or laptop) blinks amber while tests run (`npm test`, `pytest`,
-    `dotnet test`, `go test`…), turns green when they pass and red with a puff of smoke when they fail.
-  - **Terminal**: a green glow spills round the screen while a command runs; back-row laptops show the prompt.
-  - **Search**: a magnifier sweeps over the page.
-  - **Approval or question**: the agent puts its hand up; waiting for approval, it rings a bell.
-  - **Model**: the desk's nameplate (or laptop logo) shows the model in its colour: Opus purple,
-    Sonnet blue, Haiku green, Fable orange. The tooltip names the model.
-- **Context as coffee.** A cup beside each lead's name tag drains as the context window fills (amber,
-  then red). Past 85 % the agent yawns. When the conversation is compacted, it files a box of old
-  context in the rules cabinet and the cup is full again.
-- **Teamwork.** A lead calling an agent throws it a paper plane; the agent flies a yellow one back when
-  it reports. Hover a lead or a team member to tie the team together with dashed gold lines.
-- **Time of day.** The windows show the real sky (dawn, day with clouds, sunset, night with stars and a
-  moon), the wall clock tells the local time, and after dark the office dims to lamp light at occupied
-  seats and the glow of the lounge's screens and machines.
-- **Settings.** The ⚙ button in the toolbar opens switches for the chime, action tones, background music,
-  speech bubbles, the leads table, day and night, paper planes and rockets, sessions started elsewhere,
-  and approving from the office.
-  Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
-  opens the full list.
-- **Office layout.** The **Layout** button in the toolbar (or *Pixel HQ: Change Office Layout*)
-  picks the furniture; each option shows a small floor plan in your department colours:
-  - **Team tables** (default): two shared 4-seat tables per department, 8 seats each. Two sit facing
-    you behind laptops, two with their backs to you, their screens showing what they're doing. The
-    table's divider takes the department colour.
-  - **Bullpen**: three team tables per department, 12 seats each, for big rosters.
-  - **Desks**: one desk each, 3 per department.
-  - **Cubicles**: desks with partition walls trimmed in the department colour, 3 per department.
+![Launching a new agent from the office](docs/media/launch-agent.gif)
 
-  The choice is saved in `pixelOffice.layout`; each layout remembers its own seats.
-- **Orientation.** The switch next to **Layout** (or *Pixel HQ: Change Office Orientation*) arranges the
-  two rooms: **Wide** (office and lounge side by side) or **Stacked** (office on top, lounge underneath),
-  which suits a tall pane beside the Claude Code chat. **Auto** (default, marked "A") picks whichever shows
-  the office bigger for the pane's shape, and changes as you resize. Saved in `pixelOffice.orientation`.
-  Either way, the rooms widen to fill the pane (up to 12 extra columns each): the department columns spread
-  apart and the lounge's furniture groups move apart, so there are no empty bars at the sides. When a resize
-  settles on a clearly different shape, the office reloads with the new width and everyone is placed again.
-- **Custom agents.** The launcher lists the agents in the folder's `.claude/agents` and your
-  `~/.claude/agents`. Pick one to start `claude --agent <name>`; the character is named after it.
-  A session started without `--agent` (a plain chat, or one from the Claude Code extension) is
-  named after its session title, because it isn't running as any particular agent.
-- **Skills.** When an agent uses a skill (the `Skill` tool, or you type `/some-skill`), it shows a book
-  bubble and a gold `✦ skill-name` tag. Each skill used puts a coloured sticker on the back of its monitor.
-- **Rules.** When Claude Code loads a rule file (`.claude/rules/**`, nested `CLAUDE.md`), the agent
-  shows a `§` bubble and a lavender `§ rule-name` tag. A stack of rule books grows on its desk
-  (1 book for 1+ rules, up to 4 for 10+). The transcript records which rules were *loaded*,
-  not whether they were followed.
-- **MCP servers.** An MCP tool call (`mcp__<server>__<tool>`) shows a plug bubble in that server's colour
-  (azure-devops blue, chrome-devtools yellow, others get a stable colour from the name). The pose
-  follows the tool's verb: `get/list/search/query/…` reads, `create/update/write/click/…` types.
-  Each agent's desk gets a small hub with one light per server it has used; the light blinks while
-  that server is being called. A shared **server rack** against the partition blinks in server
-  colours whenever any agent or subagent is making an MCP call. Hover the rack to see the calls
-  running now and per-server totals for the office.
+Click **+ Agent**, pick a character, a name and a project folder.
+A VS Code terminal opens running `claude --session-id <id>`, so each character is tied to its own session.
+
+The launcher lists the agents in the folder's `.claude/agents` and your
+`~/.claude/agents`. Pick one to start `claude --agent <name>`; the character is named after it.
+A session started without `--agent` (a plain chat, or one from the Claude Code extension) is
+named after its session title, because it isn't running as any particular agent.
+
+### Live activity
+
+![Agents typing, reading, asking and finishing at the leads table](docs/media/live-activity.gif)
+
+Each character shows what its agent is doing:
+- typing for Edit / Write / Bash, reading for Read / Grep / Glob / WebFetch
+- a speech bubble with the current tool (pencil, magnifier, terminal, globe…)
+- **amber `!`** with a pulsing desk when it needs your approval, **blue `?`** when it asks you a question
+- **green ✓** when the turn is over and it's waiting for your next prompt
+
+### Office and lounge
+
+![Agents finish, walk to the lounge, then hurry back to their desks](docs/media/desk-and-lounge.gif)
+
+Two rooms joined by a doorway. Busy agents (thinking, running tools, waiting
+for approval) work at their own desk. A few seconds after a turn ends, the agent walks to the lounge
+(sofas, armchairs, kitchen) and waits there for your next prompt. Newly launched agents start in the lounge.
+
+### Lounge life
+
+![Agents playing pool, video games and arcade machines in the lounge](docs/media/lounge-life.gif)
+
+The lounge (right room) has a sofa corner, a coffee bar with an espresso machine,
+a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets and a pool table. Agents waiting
+for a call wander off now and then: they brew a coffee (steam, then they carry the mug around), grab a
+snack, play a racing game on the TV (a second agent often joins), play an arcade shooter, or shoot pool. Balls really roll,
+bounce and drop into pockets. A call always wins: they drop everything and head to a desk.
+
+### Leads
+
+Every Claude Code session is a lead: it wears a small gold crown, its name tag has a ★ and a
+gold border, and its tooltip shows a ★ Lead badge plus the team currently working for it. Roster agents
+and helpers it calls don't wear crowns; their tooltips say who they're working for.
+
+Leads sit together at a long table on a red rug below the department desks, with a
+"★ LEADS" plate on its front: 8 seats that fill from the middle out. Helpers they call sit at the nearest
+free desks. When the table is full, extra leads take a desk as before. Sessions started as a roster agent
+(`--agent`) still sit with their department. Switch it off (`pixelOffice.leadTable`) for a shorter office.
+
+### Teamwork
+
+![A lead calls a code reviewer, who walks to the QA desks, then reports back](docs/media/call-agent.gif)
+
+Every custom agent in `.claude/agents` (and `~/.claude/agents`) is a character
+waiting in the lounge, each with its own look. When a session calls one (the `Agent` tool with that
+`subagent_type`), that character gets up, walks to its department's desks and works; when the task is
+done it waves and walks back. Hover it to see who called it and the task; click a waiting agent to
+start a session as that agent. Built-in agents (Explore, Plan, …) still appear as helpers.
+`pixelOffice.agentRoster`: `all` (default), `project` or `off`.
+
+**Subagents** spawned via the `Agent` tool appear as helpers at nearby desks and leave when done.
+They are named after their agent type (`.claude/agents`), e.g. `acme-azure-devops-agent` →
+"azure devops agent": a first segment shared by 3+ of your agents (a team prefix) is dropped.
+The tooltip shows the full agent type and the task it was given.
+
+A lead calling an agent throws it a paper plane; the agent flies a yellow one back when
+it reports. Hover a lead or a team member to tie the team together with dashed gold lines.
+
+Agents say what's going on beside their heads:
+- a lead calling a teammate: "Hey devops agent, I need you!", and the teammate: "On it: <its task>";
+- a teammate finishing: "Done! Here's my report", and the lead: "Thanks, devops agent!";
+- a lead finishing its turn ("I'm done ✓", "Done. Your turn!"), asking for approval or with a question;
+- test results ("Tests pass ✓", "Tests failed ✗ Fixing…"), a new session ("Hi! Ready when you are")
+  and one going home ("Bye! Going home 👋").
+
+Bubbles avoid each other: they flip to the other side of the head or stack higher.
+
+### Departments
+
+![Department plaques, their tooltips and switching departments off and on](docs/media/departments.gif)
+
+The office's five desk columns are grouped into departments worked out from your
+agents, e.g. Dev, QA, BA, UI & UX and Support. Each column has a coloured floor zone and a plaque on
+the wall; hover a plaque to see its members and who is working. An agent's department comes from its
+name (`qa-engineer` → QA, `trd-analyst` → BA, `ui-designer` → UI & UX), else from its description.
+Only departments that have agents appear. With more than five, the specific ones fold into broader
+ones: Security → QA, Architecture → BA, Data → Dev, DevOps and Docs & Release → Support. To choose
+yourself, add `department: QA` to an agent's front matter or use `pixelOffice.departmentOverrides`.
+Session leads take the back-row desks, so the front rows stay free for department agents.
+
+### Rules cabinet & skills library
+
+![An agent fetches a rule folder from the cabinet and a manual from the bookcase](docs/media/rules-and-skills.gif)
+
+In the office's back-right corner stand a filing cabinet and a
+bookcase. When an agent loads a rule (CLAUDE.md, `.claude/rules`, memory) it gets up, pulls out a
+cabinet drawer, carries a manila folder back to its seat and reads it. When it uses a skill it fetches
+a gold manual from the bookcase the same way. Several rules loaded together are fetched in one trip.
+Hover the cabinet or bookcase to see every rule or skill in use in the office and who has it.
+
+When an agent uses a skill (the `Skill` tool, or you type `/some-skill`), it shows a book
+bubble and a gold `✦ skill-name` tag. Each skill used puts a coloured sticker on the back of its monitor.
+
+When Claude Code loads a rule file (`.claude/rules/**`, nested `CLAUDE.md`), the agent
+shows a `§` bubble and a lavender `§ rule-name` tag. A stack of rule books grows on its desk
+(1 book for 1+ rules, up to 4 for 10+). The transcript records which rules were *loaded*,
+not whether they were followed.
+
+### Office equipment
+
+Along the front wall stand a printer, a web globe and a "Ship it" outbox:
+
+**Printer**: when an agent writes a doc (`.md`, `.txt`, `.rst`, `.adoc`…) it walks over, the
+pages feed out, and it brings back a printout that lies on its desk for a while. Hover the printer
+for the recent print log.
+
+![An agent prints the README it wrote](docs/media/printer.gif)
+
+**Web globe**: while an agent searches or browses the web it stands at the globe, which spins fast
+and sends out signal waves.
+
+![An agent browsing the web at the globe](docs/media/web-globe.gif)
+
+**Ship it outbox**: each `git commit` is a parcel the agent carries to the outbox (even if its turn
+has just ended). A `git push` launches a rocket from the outbox out through the window, taking the
+parcels with it. Hover the outbox for the commits waiting to be pushed and the last push.
+
+![Commits land in the outbox, then a push launches a rocket](docs/media/ship-it.gif)
+
+**Whiteboard**: after 20 s of thinking without a break an agent goes to the whiteboard and fills a
+fresh sheet with notes and a diagram (a light bulb when it's got it). If someone else has the board,
+it paces beside its desk instead.
+
+![A long think at the whiteboard](docs/media/whiteboard.gif)
+
+### At the desk
+
+![A test lamp blinking amber, turning green, then red with smoke](docs/media/tests.gif)
+
+- **Tests**: a lamp on the monitor (or laptop) blinks amber while tests run (`npm test`, `pytest`,
+  `dotnet test`, `go test`…), turns green when they pass and red with a puff of smoke when they fail.
+- **Terminal**: a green glow spills round the screen while a command runs; back-row laptops show the prompt.
+- **Search**: a magnifier sweeps over the page.
+- **Approval or question**: the agent puts its hand up; waiting for approval, it rings a bell.
+- **Model**: the desk's nameplate (or laptop logo) shows the model in its colour: Opus purple,
+  Sonnet blue, Haiku green, Fable orange. The tooltip names the model.
+
+![Nameplates take the colour of each agent’s model](docs/media/models.gif)
+
+### Context as coffee
+
+![A nearly empty coffee cup refills after compaction](docs/media/context-coffee.gif)
+
+A cup beside each lead's name tag drains as the context window fills (amber,
+then red). Past 85 % the agent yawns. When the conversation is compacted, it files a box of old
+context in the rules cabinet and the cup is full again.
+
+### MCP servers
+
+![MCP calls light up the server rack](docs/media/mcp-servers.gif)
+
+An MCP tool call (`mcp__<server>__<tool>`) shows a plug bubble in that server's colour
+(azure-devops blue, chrome-devtools yellow, others get a stable colour from the name). The pose
+follows the tool's verb: `get/list/search/query/…` reads, `create/update/write/click/…` types.
+Each agent's desk gets a small hub with one light per server it has used; the light blinks while
+that server is being called. A shared **server rack** against the partition blinks in server
+colours whenever any agent or subagent is making an MCP call. Hover the rack to see the calls
+running now and per-server totals for the office.
+
+### Time of day
+
+![The office from sunset to night to morning](docs/media/time-of-day.gif)
+
+The windows show the real sky (dawn, day with clouds, sunset, night with stars and a
+moon), the wall clock tells the local time, and after dark the office dims to lamp light at occupied
+seats and the glow of the lounge's screens and machines.
+
+### Office layout
+
+![Switching between team tables, bullpen, desks and cubicles](docs/media/layouts.gif)
+
+The **Layout** button in the toolbar (or *Pixel HQ: Change Office Layout*)
+picks the furniture; each option shows a small floor plan in your department colours:
+- **Team tables** (default): two shared 4-seat tables per department, 8 seats each. Two sit facing
+  you behind laptops, two with their backs to you, their screens showing what they're doing. The
+  table's divider takes the department colour.
+- **Bullpen**: three team tables per department, 12 seats each, for big rosters.
+- **Desks**: one desk each, 3 per department.
+- **Cubicles**: desks with partition walls trimmed in the department colour, 3 per department.
+
+The choice is saved in `pixelOffice.layout`; each layout remembers its own seats.
+
+### Orientation
+
+![Switching the rooms between wide and stacked](docs/media/orientation.gif)
+
+The switch next to **Layout** (or *Pixel HQ: Change Office Orientation*) arranges the
+two rooms: **Wide** (office and lounge side by side) or **Stacked** (office on top, lounge underneath),
+which suits a tall pane beside the Claude Code chat. **Auto** (default, marked "A") picks whichever shows
+the office bigger for the pane's shape, and changes as you resize. Saved in `pixelOffice.orientation`.
+Either way, the rooms widen to fill the pane (up to 12 extra columns each): the department columns spread
+apart and the lounge's furniture groups move apart, so there are no empty bars at the sides. When a resize
+settles on a clearly different shape, the office reloads with the new width and everyone is placed again.
+
+### Talk to your agents
+
+![Messaging an agent from its card, then stopping it](docs/media/agent-card.gif)
+
+Click a lead (or a teammate working for it) to open its card:
+- **Open terminal / Open chat** jumps to where the session runs: its Pixel HQ terminal, or its
+  Claude Code chat tab (reopened if you closed the tab).
+- **Message** sends a prompt. A terminal agent gets it at once and says "You: …" in a blue bubble.
+  A chat-tab agent opens its chat with the message filled in: press Enter there to send it.
+  While it waits for an answer, answer that first.
+- **■ Stop** interrupts a busy agent (Esc in its terminal). For a chat tab it opens the chat: press Esc there.
+- **Approve from the office** (opt-in, see below): when an agent asks to use a tool, the card shows
+  the request (e.g. `Bash: npm test -- --coverage`) with **Allow**, **Deny**, **Deny & stop** (ends its
+  turn) and **Answer in the chat instead**, plus a countdown.
+
+Sessions running in a terminal outside VS Code can be watched but not messaged or stopped.
+
+![Approving a tool request from the office](docs/media/approve-from-office.gif)
+
+### Chat window
+
+![Following a lead’s conversation in the chat window](docs/media/chat-window.gif)
+
+**💬 Chat** on a lead's card opens its conversation, read from its transcript: your prompts
+(blue, right), its replies (left, with code blocks), and its tool calls folded into "6 steps · Running npm test"
+lines (click to unfold, click a step for the full command; failures are marked ✗). It follows along live, shows
+what the agent is doing, a waiting approval (with Allow / Deny when **Approve from the office** is on) and a
+■ Stop. Type below to message it the same way as from the card (Enter sends, Shift+Enter for a new line).
+- **▾ Collapse** shrinks it to its title bar, with a count of new messages; click the bar to open it again.
+- **⤢ Expand** spreads it over the office in a centred reading column; **⤡** puts it back in the corner.
+
+The window remembers which chat was open and how, across reloads. It shows the last 3 MB of the transcript.
+
+### Settings & sounds
+
+![Switching speech bubbles and day and night from the settings menu](docs/media/settings.gif)
+
+The ⚙ button in the toolbar opens switches for the chime, action tones, background music,
+speech bubbles, the leads table, day and night, paper planes and rockets, sessions started elsewhere,
+and approving from the office.
+Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
+opens the full list.
+
+A chime when an agent needs you or finishes. Short action tones for calls, reports, commits,
+pushes, compaction, test passes and failures, arrivals and goodbyes. Optional quiet lo-fi background
+music, generated on the fly. The speaker button in the toolbar mutes everything at once.
+
+### Going home
+
+![A lead says goodbye and walks out of the exit](docs/media/going-home.gif)
+
+When a session ends, its lead waves goodbye ("👋 going home") and walks out of the green exit in
+the office's left wall. Unshipped commits still land in the outbox. Its desk is freed and forgotten:
+a new session gets a fresh seat. A session ends when:
+- its Pixel HQ terminal is closed;
+- its Claude Code chat tab is closed (matched by the tab's title; if two open sessions share a title,
+  the idle timeout decides);
+- Claude Code reports `SessionEnd` (needs **Precise status** hooks; also covers the sidebar and other terminals);
+- otherwise, after `externalIdleMinutes` without activity.
+
+### And more
+
 - **Tooltip** lists the skills used (with counts), MCP servers used (with counts and the last tool),
   and the rules & instruction files loaded in the session.
 - **Office name.** A nameplate on the office wall and the panel title show the office's name
   (default: the workspace name). Click the sign, or run **Pixel HQ: Rename Office**, to change it;
   it is saved in the workspace settings as `pixelOffice.officeName`.
 - **Context meter** in each chip and tooltip (tokens used vs. context window).
-- **Talk to your agents.** Click a lead (or a teammate working for it) to open its card:
-  - **Open terminal / Open chat** jumps to where the session runs: its Pixel HQ terminal, or its
-    Claude Code chat tab (reopened if you closed the tab).
-  - **Message** sends a prompt. A terminal agent gets it at once and says "You: …" in a blue bubble.
-    A chat-tab agent opens its chat with the message filled in: press Enter there to send it.
-    While it waits for an answer, answer that first.
-  - **■ Stop** interrupts a busy agent (Esc in its terminal). For a chat tab it opens the chat: press Esc there.
-  - **Approve from the office** (opt-in, see below): when an agent asks to use a tool, the card shows
-    the request (e.g. `Bash: npm test -- --coverage`) with **Allow**, **Deny**, **Deny & stop** (ends its
-    turn) and **Answer in the chat instead**, plus a countdown.
-
-  Sessions running in a terminal outside VS Code can be watched but not messaged or stopped.
-- **Chat window.** **💬 Chat** on a lead's card opens its conversation, read from its transcript: your prompts
-  (blue, right), its replies (left, with code blocks), and its tool calls folded into "6 steps · Running npm test"
-  lines (click to unfold, click a step for the full command; failures are marked ✗). It follows along live, shows
-  what the agent is doing, a waiting approval (with Allow / Deny when **Approve from the office** is on) and a
-  ■ Stop. Type below to message it the same way as from the card (Enter sends, Shift+Enter for a new line).
-  - **▾ Collapse** shrinks it to its title bar, with a count of new messages; click the bar to open it again.
-  - **⤢ Expand** spreads it over the office in a centred reading column; **⤡** puts it back in the corner.
-
-  The window remembers which chat was open and how, across reloads. It shows the last 3 MB of the transcript.
 - **Click a chip** to jump straight to its terminal or chat. **×** on a chip closes that agent.
 - **External sessions**: Claude Code sessions for the open workspace that were started elsewhere
   (another terminal, the Claude Code extension) show up too, named after their AI-generated title.
