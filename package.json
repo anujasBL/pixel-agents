@@ -2,7 +2,7 @@
   "name": "pixel-hq",
   "displayName": "Pixel HQ for Claude Code",
   "description": "A pixel-art office where your Claude Code agents come to life as animated characters.",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "publisher": "semindra-labs",
   "license": "MIT",
   "repository": {
