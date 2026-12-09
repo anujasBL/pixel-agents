@@ -7,12 +7,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/anujasBL/pixel-agents.git"
+    "url": "https://github.com/anujasBL/pixel-hq.git"
   },
   "bugs": {
-    "url": "https://github.com/anujasBL/pixel-agents/issues"
+    "url": "https://github.com/anujasBL/pixel-hq/issues"
   },
-  "homepage": "https://github.com/anujasBL/pixel-agents#readme",
+  "homepage": "https://github.com/anujasBL/pixel-hq#readme",
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -23,7 +23,16 @@
   "keywords": [
     "claude",
     "claude code",
+    "anthropic",
     "agents",
+    "ai agents",
+    "subagents",
+    "multi-agent",
+    "agent monitor",
+    "mcp",
+    "hooks",
+    "dashboard",
+    "productivity",
     "pixel art",
     "ai"
   ],
@@ -363,7 +372,8 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "package": "npm run compile && node -e \"require('fs').mkdirSync('releases',{recursive:true})\" && vsce package --out releases",
-    "publish": "npm run compile && vsce publish"
+    "publish": "npm run compile && vsce publish",
+    "publish:ovsx": "npm run compile && vsce package --out pixel-hq.vsix && npx ovsx publish pixel-hq.vsix"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",

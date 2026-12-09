@@ -126,7 +126,7 @@
   function makeAgent(i, palette) {
     return {
       id: 'a' + i, name: ['Ada', 'Ben', 'Cleo', 'Dev', 'Eve', 'Finn', 'Gus', 'Hana'][palette % 8] + (i > 7 ? ' ' + i : ''),
-      palette, external: i === 3, hasTerminal: i !== 3, channel: i === 3 ? 'chat' : i === 5 ? 'none' : 'terminal', folder: 'pixel agents',
+      palette, external: i === 3, hasTerminal: i !== 3, channel: i === 3 ? 'chat' : i === 5 ? 'none' : 'terminal', folder: 'pixel-hq',
       contextUsed: 20000 + i * 31000, contextMax: 200000, hadTurn: true, hooks: false, subagents: [],
       skills: SKILLS.slice(0, i % 5).map((name, k) => ({ name, count: 1 + (k % 2), last: Date.now() - k * 1000 })),
       rules: RULES.slice(0, (i * 4) % 14).map((name) => ({ name, kind: name.includes('/') ? 'project' : 'rule', path: '.claude/rules/' + name + '.md', last: Date.now() })),
@@ -146,9 +146,9 @@
         { id: 'd3', task: 'Security review of log changes', status: 'failed', at: Date.now() },
       ] : [],
       receipt: i % 2 === 0 ? { at: Date.now() - 90_000, added: 57, removed: 12, files: [
-        { path: 'D:/Sample Repos/pixel agents/media/office.js', added: 42, removed: 9 },
-        { path: 'D:/Sample Repos/pixel agents/media/sprites.js', added: 11, removed: 3 },
-        { path: 'D:/Sample Repos/pixel agents/docs/printer.md', added: 4, removed: 0, created: true },
+        { path: 'D:/Sample Repos/pixel-hq/media/office.js', added: 42, removed: 9 },
+        { path: 'D:/Sample Repos/pixel-hq/media/sprites.js', added: 11, removed: 3 },
+        { path: 'D:/Sample Repos/pixel-hq/docs/printer.md', added: 4, removed: 0, created: true },
       ] } : undefined,
       stats: { turns: 3 + i, workMs: (12 + i * 7) * 60000, tokensIn: 120000 * (i + 1), tokensOut: 9000 * (i + 1), cacheRead: 2_400_000, tools: 40 + i * 9, filesChanged: 3 + i, linesAdded: 120, linesRemoved: 30, commits: i % 2, pushes: 0, testsPassed: 1, testsFailed: i % 3 === 2 ? 1 : 0 },
       ...STATES[i % STATES.length],
@@ -245,7 +245,7 @@
       }
       if (m.type === 'renameOffice') {
         const name = prompt('Name this office', fake.officeName);
-        if (name !== null) { fake.officeName = name.trim() || 'pixel agents'; sendInit(); }
+        if (name !== null) { fake.officeName = name.trim() || 'pixel-hq'; sendInit(); }
       }
       if (m.type === 'launch') {
         fake.agents.push({ ...makeAgent(n++, m.palette), name: m.name, status: 'starting', activity: 'idle', icon: 'think', label: 'Starting…' });
@@ -267,11 +267,11 @@
     e.push({ k: 'you', id: cid(), at: at(0), text: 'Add a printer to the office so agents can print the docs they write' });
     e.push({ k: 'claude', id: cid(), at: at(0.2), text: "I'll look at how the office equipment is drawn first." });
     const tools = [
-      ['Read', 'Reading', 'office.js', 'D:/Sample Repos/pixel agents/media/office.js'],
+      ['Read', 'Reading', 'office.js', 'D:/Sample Repos/pixel-hq/media/office.js'],
       ['Grep', 'Searching', 'RESOURCES', 'RESOURCES'],
-      ['Read', 'Reading', 'sprites.js', 'D:/Sample Repos/pixel agents/media/sprites.js'],
-      ['Edit', 'Editing', 'sprites.js', 'D:/Sample Repos/pixel agents/media/sprites.js'],
-      ['Edit', 'Editing', 'office.js', 'D:/Sample Repos/pixel agents/media/office.js'],
+      ['Read', 'Reading', 'sprites.js', 'D:/Sample Repos/pixel-hq/media/sprites.js'],
+      ['Edit', 'Editing', 'sprites.js', 'D:/Sample Repos/pixel-hq/media/sprites.js'],
+      ['Edit', 'Editing', 'office.js', 'D:/Sample Repos/pixel-hq/media/office.js'],
       ['Bash', 'Running', 'Run the tests', 'npm test -- --coverage'],
     ];
     tools.forEach(([name, label, detail, full], i) => {
@@ -281,13 +281,13 @@
     });
     e.push({ k: 'claude', id: cid(), at: at(5), text: 'One test failed: the printer blocks the outbox tile. Moving it one tile left.' });
     const fix = cid();
-    e.push({ k: 'tool', id: fix, at: at(5.5), name: 'Edit', label: 'Editing', detail: 'office.js', full: 'D:/Sample Repos/pixel agents/media/office.js' });
+    e.push({ k: 'tool', id: fix, at: at(5.5), name: 'Edit', label: 'Editing', detail: 'office.js', full: 'D:/Sample Repos/pixel-hq/media/office.js' });
     e.push({ k: 'result', id: fix, at: at(5.6), error: false });
     e.push({ k: 'note', id: cid(), at: at(6), text: 'Conversation compacted' });
     e.push({ k: 'claude', id: cid(), at: at(7), text: "## Done\n\nThe **printer** now stands by the front wall:\n\n- agents walk over when they write a `.md` file\n- the pages feed out, then they carry the printout back\n\n```js\nprinter: { tile: [0, ROWS - 1], approach: [0, ROWS - 2], face: 'down' }\n```\n\nAll tests pass now." });
     e.push({ k: 'you', id: cid(), at: at(9), text: 'Nice. Make the pages feed out a bit slower' });
     const busy = cid();
-    e.push({ k: 'tool', id: busy, at: at(9.2), name: 'Read', label: 'Reading', detail: 'office.js', full: 'D:/Sample Repos/pixel agents/media/office.js' });
+    e.push({ k: 'tool', id: busy, at: at(9.2), name: 'Read', label: 'Reading', detail: 'office.js', full: 'D:/Sample Repos/pixel-hq/media/office.js' });
     return e;
   }
   function fakeReply(id, text) {
@@ -297,8 +297,8 @@
     send([{ k: 'claude', id: cid(), at: Date.now(), text: 'On it.' }, { k: 'tool', id: t1, at: Date.now(), name: 'Grep', label: 'Searching', detail: 'PRINT_MS', full: 'PRINT_MS' }], 1600);
     send([{ k: 'result', id: t1, at: Date.now(), error: false }, { k: 'claude', id: cid(), at: Date.now(), text: 'Done: the pages now take `2.4 s` instead of 1.6 s.' }], 2600);
   }
-  fake.officeName = 'pixel agents';
-  function sendInit() { post({ type: 'init', folders: [{ name: 'pixel agents', path: 'D:/Sample Repos/pixel agents' }], features: window.previewFeatures, numbers: window.previewNumbers, hooks: false, slashCommand: !!fake.slashCommand, officeName: fake.officeName, orientation: fake.orientation || sessionStorage.getItem('orientation') || 'auto' }); }
+  fake.officeName = 'pixel-hq';
+  function sendInit() { post({ type: 'init', folders: [{ name: 'pixel-hq', path: 'D:/Sample Repos/pixel-hq' }], features: window.previewFeatures, numbers: window.previewNumbers, hooks: false, slashCommand: !!fake.slashCommand, officeName: fake.officeName, orientation: fake.orientation || sessionStorage.getItem('orientation') || 'auto' }); }
   const ROSTER_NAMES = ['angular-dev', 'angular-styling', 'azure-devops-agent', 'bizlogic-documenter', 'code-reviewer', 'database-expert', 'devextreme-expert', 'devops-agent', 'dotnet-analyser', 'dotnet-backend', 'jpm-api-agent', 'qa-engineer', 'release-doc-generator', 'release-handoff', 'release-notes', 'security-reviewer', 'solution-architect', 'solution-documenter', 'sonar-fixer', 'spec-author', 'trd-analyst', 'ui-designer', 'unit-test-writer', 'wiki-writer'];
   // Generated by src/agents.ts assignDepartments() for the names above. "Departments" toggles them.
   const DEPTS = [{"id":"dev","name":"Dev","color":"#4f86f7","members":["acme-angular-dev","acme-database-expert","acme-dotnet-analyser","acme-dotnet-backend","acme-jpm-api-agent"]},{"id":"qa","name":"QA","color":"#36b979","members":["acme-code-reviewer","acme-qa-engineer","acme-security-reviewer","acme-sonar-fixer","acme-unit-test-writer"]},{"id":"ba","name":"BA","color":"#f2a33c","members":["acme-bizlogic-documenter","acme-solution-architect","acme-spec-author","acme-trd-analyst"]},{"id":"ui","name":"UI & UX","color":"#ee6fa0","members":["acme-angular-styling","acme-devextreme-expert","acme-ui-designer"]},{"id":"support","name":"Support","color":"#a56ee8","members":["acme-azure-devops-agent","acme-devops-agent","acme-release-doc-generator","acme-release-handoff","acme-release-notes","acme-solution-documenter","acme-wiki-writer","devops-sprint-planner"]}];
@@ -306,7 +306,7 @@
   const deptOf = (name) => (DEPTS.find((d) => d.members.includes(name)) || {}).id;
   function sendRoster() {
     const agents = [
-      ...ROSTER_NAMES.map((n) => ({ name: 'acme-' + n, label: n.replace(/-/g, ' '), description: 'Specialist for ' + n.replace(/-/g, ' ') + ' work.', scope: 'project', folder: 'D:/Sample Repos/pixel agents' })),
+      ...ROSTER_NAMES.map((n) => ({ name: 'acme-' + n, label: n.replace(/-/g, ' '), description: 'Specialist for ' + n.replace(/-/g, ' ') + ' work.', scope: 'project', folder: 'D:/Sample Repos/pixel-hq' })),
       { name: 'devops-sprint-planner', label: 'devops sprint planner', description: 'Plans DevOps sprints.', scope: 'user' },
     ];
     if (deptsOn) for (const a of agents) a.dept = deptOf(a.name);

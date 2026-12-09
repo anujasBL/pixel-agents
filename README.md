@@ -5,6 +5,13 @@ Agents waiting for you relax in the **lounge**; when you give one a task it hurr
 in the office, types while editing or running commands, reads while searching, raises a flag when it
 needs your approval, and heads back to the lounge when it's done.
 
+> **Private by design.** Pixel HQ makes no network requests and sends nothing anywhere. It only reads the
+> Claude Code session files already on your machine. The one change it makes outside its own folder is
+> optional: **Precise status** adds hooks to `~/.claude/settings.json`, after saving a backup, and you can
+> remove them with one command. [Details below](#what-it-reads-and-changes).
+
+[Source on GitHub](https://github.com/anujasBL/pixel-hq) · [Report an issue](https://github.com/anujasBL/pixel-hq/issues) · [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=semindra-labs.pixel-hq) · [Open VSX](https://open-vsx.org/extension/semindra-labs/pixel-hq) (Cursor, Windsurf, VSCodium)
+
 [![Pixel HQ in 20 seconds: agents at work, a teammate called by paper plane, a rocket on every push, confetti when tests pass and hoops in the lounge](docs/media/pixel-hq-launch.gif)](docs/media/pixel-hq-launch.mp4)
 
 **Pixel HQ in 20 seconds.** [Watch it with sound](docs/media/pixel-hq-launch.mp4) (MP4, 8 MB).
@@ -12,6 +19,9 @@ needs your approval, and heads back to the lounge when it's done.
 ![Pixel HQ: agents at work in the office while others relax in the lounge](docs/media/overview.gif)
 
 ## Getting started
+
+**Install.** Search for **Pixel HQ** in the Extensions view. VS Code installs it from the Marketplace; Cursor, Windsurf and VSCodium
+install it from [Open VSX](https://open-vsx.org/extension/semindra-labs/pixel-hq). Or [build it yourself](#build--install).
 
 1. **Have Claude Code ready.** Pixel HQ shows your Claude Code sessions; it doesn't run Claude itself.
    Sessions from the Claude Code extension show up on their own. To launch agents from the office,
@@ -470,7 +480,7 @@ terminal are skipped, so the panel stays on that terminal.
 ## How it works
 
 Claude Code writes every session to `~/.claude/projects/<project-slug>/<session-id>.jsonl`.
-Pixel HQ tails those files (no network, nothing is sent anywhere) and derives state from:
+Pixel HQ tails those files and derives state from:
 
 | Transcript record | Meaning |
 |---|---|
@@ -483,6 +493,13 @@ Pixel HQ tails those files (no network, nothing is sent anywhere) and derives st
 | `attachment: nested_memory`, `attachment: instructions` | rules / instruction files loaded |
 | `tool_use` named `mcp__<server>__<tool>` | MCP server call (`claude_ai_` prefix dropped from the name) |
 | `<session-id>/subagents/*.meta.json` | running subagents |
+
+### What it reads and changes
+
+- **Network:** none. Pixel HQ makes no requests and sends no telemetry; nothing leaves your machine.
+- **Reads:** Claude Code's session files in `~/.claude/projects/`, your `.claude/agents` folders, and (with hooks) `~/.pixel-office/events.jsonl`.
+- **Writes:** only its own state in VS Code's storage and `~/.pixel-office/`, plus the optional hooks below.
+- **`~/.claude/settings.json`:** untouched unless you click **Precise status**; then a backup is saved first, and **Pixel HQ: Remove Claude Code Hooks** undoes it.
 
 ### Precise status (optional hooks)
 
