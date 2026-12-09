@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Pixel HQ launch video</title>
+<!--
+  The 20-second launch video, as a page. Every office shot is the real office (dev/preview.html with
+  media/office.js) running under a clock this page controls (vt.js), so nothing here is a mock-up.
+
+  render.js opens this page, calls film.prepare() and then film.frame(0..599), taking a picture after
+  each. To watch it in a browser instead, run `node render.js --serve` and open the address it prints.
+  Add ?solo=<take>&len=<seconds> to watch one take on its own with a timecode, for tuning its script.
+-->
+<style>
+  @font-face {
+    font-family: 'Press Start 2P';
+    src: url('node_modules/@fontsource/press-start-2p/files/press-start-2p-latin-400-normal.woff2') format('woff2');
+  }
+  :root { --ink: #17161f; --deep: #0e0d15; --amber: #f2c14e; --paper: #f4f1e8; --blue: #4f86f7; --green: #36b979; --dim: #8d8aa3; }
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  #film { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: var(--ink); color: var(--paper); font-family: 'Press Start 2P', monospace; transform-origin: 0 0; }
+  #film * { box-sizing: border-box; }
+
+  /* ---- the office shots */
+  #view { position: absolute; left: 0; width: 1920px; overflow: hidden; background: var(--ink); }
+  iframe.take { position: absolute; left: 0; top: 0; width: 1440px; height: 556px; border: 0; transform-origin: 0 0; visibility: hidden; background: var(--ink); }
+  #rule { position: absolute; left: 0; width: 1920px; height: 6px; background: var(--amber); }
+
+  /* ---- hook */
+  #hook { position: absolute; inset: 0; background: var(--deep); }
+  #log { position: absolute; left: 120px; right: 120px; bottom: 60px; font: 30px/52px Consolas, 'Cascadia Mono', monospace; color: #6f6c85; white-space: pre; }
+  #log .dot { color: #4a475e; }
+  #log .hot { color: var(--amber); }
+  #question { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--ink); border: 6px solid var(--paper); box-shadow: 12px 12px 0 #000; padding: 52px 64px 44px; font-size: 52px; line-height: 92px; white-space: pre; text-align: left; }
+  #question b { color: var(--amber); font-weight: 400; }
+
+  /* ---- reveal */
+  #title { position: absolute; left: 0; right: 0; top: 46px; text-align: center; font-size: 84px; line-height: 84px; color: var(--amber); text-shadow: 8px 8px 0 #000; letter-spacing: 6px; }
+  #tagline { position: absolute; left: 0; right: 0; top: 968px; text-align: center; font-size: 30px; line-height: 40px; }
+  #tagline b { color: var(--amber); font-weight: 400; }
+
+  /* ---- captions under the office shots */
+  #caption { position: absolute; left: 96px; top: 926px; }
+  #kicker { display: inline-block; background: var(--amber); color: var(--ink); font-size: 22px; line-height: 22px; padding: 10px 14px 8px; }
+  #line { margin-top: 26px; font-size: 40px; line-height: 48px; white-space: pre; }
+  #line b { color: var(--amber); font-weight: 400; }
+  #count { position: absolute; right: 96px; top: 936px; font-size: 22px; color: var(--dim); }
+
+  /* ---- outro */
+  #outro { position: absolute; inset: 0; background: var(--ink); text-align: center; }
+  #icon { position: absolute; left: 50%; top: 150px; width: 256px; height: 256px; margin-left: -128px; image-rendering: pixelated; border: 6px solid var(--paper); box-shadow: 12px 12px 0 #000; }
+  #name { position: absolute; left: 0; right: 0; top: 478px; font-size: 96px; line-height: 96px; color: var(--amber); text-shadow: 8px 8px 0 #000; letter-spacing: 6px; }
+  #sub { position: absolute; left: 0; right: 0; top: 612px; font-size: 34px; }
+  #cta { position: absolute; left: 50%; top: 748px; transform: translateX(-50%); background: var(--paper); color: var(--ink); padding: 30px 40px 24px; font-size: 30px; white-space: nowrap; box-shadow: 10px 10px 0 #000; }
+  #cmd { position: absolute; left: 0; right: 0; top: 900px; font: 30px Consolas, 'Cascadia Mono', monospace; color: var(--dim); }
+
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+  #dev { position: absolute; right: 16px; top: 12px; font: 28px Consolas, monospace; color: #fff; background: #000; padding: 4px 10px; }
+</style>
+</head>
+<body>
+<div id="film">
+  <div id="view"></div>
+  <div id="rule"></div>
+  <div id="title">PIXEL HQ</div>
+  <div id="tagline"></div>
+  <div id="caption"><div id="kicker"></div><div id="line"></div></div>
+  <div id="count"></div>
+  <div id="hook"><div id="log"></div><div id="question"></div></div>
+  <div id="outro">
+    <img id="icon" src="../../media/icon.png" alt="">
+    <div id="name">PIXEL HQ</div>
+    <div id="sub">for Claude Code</div>
+    <div id="cta">Search <b>Pixel HQ</b> in VS Code Extensions</div>
+    <div id="cmd">ext install semindra-labs.pixel-hq</div>
+  </div>
+  <div id="flash"></div>
+  <div id="dev" hidden></div>
+</div>
+<script>
+'use strict';
+const FPS = 30;
+const BAR = 2.5; // seconds; the music is 96 beats a minute, four beats to the bar
+const $ = (id) => document.getElementById(id);
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const easeOut = (k) => 1 - (1 - clamp(k)) ** 3;
+const params = new URLSearchParams(location.search);
+
+// ------------------------------------------------------------------ the cast
+
+/** What an agent is doing, in the shape the extension sends to the office. */
+const DO = {
+  edit: (file) => ({ status: 'tool', activity: 'type', icon: 'edit', label: 'Editing', detail: file }),
+  read: (file) => ({ status: 'tool', activity: 'read', icon: 'read', label: 'Reading', detail: file }),
+  run: (cmd) => ({ status: 'tool', activity: 'type', icon: 'terminal', label: 'Running', detail: cmd }),
+  search: (q) => ({ status: 'tool', activity: 'read', icon: 'search', label: 'Searching', detail: q }),
+  think: () => ({ status: 'thinking', activity: 'think', icon: 'think', label: 'Thinking…' }),
+  idle: () => ({ status: 'idle', activity: 'idle', icon: 'done', label: 'Waiting for your input' }),
+  ask: (what) => ({ status: 'permission', activity: 'idle', icon: 'alert', label: 'Needs your approval', detail: what }),
+};
+const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2', 'claude-sonnet-5-5'];
+const LEADS = ['Ada', 'Ben', 'Cleo', 'Dev', 'Eve'];
+const TITLES = ['Add a printer to the office', 'Fix the flaky login test', 'Write the release notes', 'Tidy the pipelines', 'Speed up the build'];
+function lead(i, state) {
+  return {
+    id: 'a' + i, name: LEADS[i], palette: i, external: false, hasTerminal: true, channel: 'terminal', folder: 'pixel-hq',
+    contextUsed: 30000 + i * 27000, contextMax: 200000, hadTurn: true, hooks: true, model: MODELS[i], title: TITLES[i],
+    subagents: [], skills: [], rules: [], events: [], mcp: [], todos: [], delegations: [],
+    stats: { turns: 3 + i, workMs: (12 + i * 7) * 60000, tokensIn: 120000, tokensOut: 9000, cacheRead: 0, tools: 40, filesChanged: 3, linesAdded: 120, linesRemoved: 30, commits: 0, pushes: 0, testsPassed: 0, testsFailed: 0 },
+    ...state,
+  };
+}
+const BUSY = [DO.edit('office.js'), DO.read('package.json'), DO.run('npm run build'), DO.search('TODO'), DO.edit('sprites.js')];
+const allBusy = () => LEADS.map((_, i) => lead(i, BUSY[i]));
+const allIdle = () => LEADS.map((_, i) => lead(i, DO.idle()));
+
+/** The custom agents waiting in the lounge, by department. Made-up names, not anyone's real team. */
+const DEPARTMENTS = [
+  { id: 'dev', name: 'Dev', color: '#4f86f7', members: ['frontend-dev', 'backend-dev', 'database-expert', 'api-designer'] },
+  { id: 'qa', name: 'QA', color: '#36b979', members: ['code-reviewer', 'qa-engineer', 'security-reviewer', 'test-writer'] },
+  { id: 'ba', name: 'BA', color: '#f2a33c', members: ['spec-author', 'solution-architect', 'analyst'] },
+  { id: 'ui', name: 'UI & UX', color: '#ee6fa0', members: ['ui-designer', 'ux-writer', 'css-stylist'] },
+  { id: 'support', name: 'Support', color: '#a56ee8', members: ['devops-agent', 'release-notes', 'docs-writer', 'wiki-writer'] },
+];
+const ROSTER = {
+  type: 'roster',
+  departments: DEPARTMENTS,
+  agents: DEPARTMENTS.flatMap((d) => d.members.map((name) => ({ name, label: name.replace(/-/g, ' '), description: 'Specialist for ' + name.replace(/-/g, ' ') + ' work.', scope: 'project', folder: 'pixel-hq', dept: d.id }))),
+};
+
+// ------------------------------------------------------------------ takes: the office, filmed
+
+/**
+ * Each take is its own office with its own script. Times are seconds from the moment the take comes on
+ * screen; negative times happen before that, during the warm-up nobody sees.
+ */
+const TAKES = {
+  // Reveal, then the close-up: everyone is called in from the lounge and gets to work.
+  main: {
+    seed: 11, warmUp: 6, cast: allIdle,
+    script: [
+      [-4.2, (k) => { k.set('Ada', BUSY[0]); k.set('Cleo', BUSY[2]); }],
+      [-3.6, (k) => { k.set('Ben', BUSY[1]); k.set('Eve', BUSY[4]); }],
+      [-3.0, (k) => k.set('Dev', BUSY[3])],
+      [3.1, (k) => k.set('Cleo', DO.ask('npm test'))],
+      [3.6, (k) => k.set('Ben', DO.search('hoopStep'))],
+      [4.2, (k) => k.set('Ada', DO.run('npm run compile'))],
+    ],
+  },
+  // Teamwork: a lead calls the code reviewer over.
+  team: {
+    seed: 23, warmUp: 6, cast: allBusy,
+    script: [[0.1, (k) => k.call('Ada', 'code-reviewer', 'Review the fix')]],
+  },
+  // Ship it: parcels wait in the outbox, then a push.
+  ship: {
+    seed: 5, warmUp: 12, cast: allBusy,
+    script: [
+      [-9, (k) => k.event('Ben', 'commit', 'feat: add the printer')],
+      [-5, (k) => k.event('Dev', 'commit', 'fix: globe spin')],
+      [0.2, (k) => k.event('Ben', 'push', 'push')],
+    ],
+  },
+  // Celebrations: the tests go green.
+  tests: {
+    seed: 31, warmUp: 6, cast: allBusy,
+    script: [
+      [-3, (k) => { k.test('Cleo', 'running'); k.set('Cleo', DO.run('npm test')); }],
+      [0.35, (k) => k.test('Cleo', 'passed')],
+    ],
+  },
+  // Lounge life: nobody has anything to do.
+  lounge: {
+    seed: 47, warmUp: 40, cast: allIdle,
+    script: [[0.3, (k) => k.shoot(0.92)]],
+  },
+};
+
+let vtSource = '';
+let previewSource = '';
+const takeHosts = (window.__takeHosts = {});
+
+class Take {
+  constructor(id) {
+    Object.assign(this, TAKES[id]);
+    this.id = id;
+    this.clock = -this.warmUp; // seconds; 0 is when the take comes on screen
+    this.agents = this.cast();
+    this.next = 0;
+    this.script = [...this.script].sort((a, b) => a[0] - b[0]);
+    takeHosts[id] = { agents: () => JSON.parse(JSON.stringify(this.agents)), roster: () => ROSTER, officeName: 'Pixel HQ' };
+  }
+
+  /** Load the real preview page with the virtual clock in front of it. */
+  async load() {
+    const head = `<head><base href="/dev/"><script>
+      sessionStorage.setItem('layout', 'teamTables'); sessionStorage.setItem('orientation', 'wide'); sessionStorage.setItem('host', 'panel');
+      sessionStorage.setItem('features', JSON.stringify({ music: false, sound: true, actionTones: true, muted: false }));
+      sessionStorage.removeItem('st');
+      window.__vtConfig = { seed: ${this.seed}, dpr: 3 };
+      // The film is the extension here: it decides who is in the office.
+      (() => {
+        const host = parent.__takeHosts[${JSON.stringify(this.id)}];
+        const real = window.postMessage.bind(window);
+        window.postMessage = (m, ...rest) => {
+          if (m && m.type === 'agents') m = { ...m, agents: host.agents() };
+          else if (m && m.type === 'roster') m = host.roster();
+          else if (m && m.type === 'init') m = { ...m, officeName: host.officeName };
+          real(m, ...rest);
+        };
+      })();
+    <\/script><script>${vtSource}<\/script><style>#controls { display: none !important; } html, body { overflow: hidden; }</style>`;
+    const frame = document.createElement('iframe');
+    frame.className = 'take';
+    this.frame = frame;
+    const loaded = new Promise((done) => frame.addEventListener('load', done, { once: true }));
+    frame.srcdoc = previewSource.replace('<head>', () => head);
+    $('view').appendChild(frame);
+    await loaded;
+    this.win = frame.contentWindow;
+    this.vt = this.win.__vt;
+    for (let i = 0; i < 4; i++) {
+      this.vt.step(1000 / FPS);
+      await this.vt.settle();
+    }
+    this.office = this.win.__pixelOffice;
+    this.zeroAt = this.vt.now() + this.warmUp * 1000; // virtual ms at which the take comes on screen
+  }
+
+  // ---- what a script can do
+  who(name) { return this.agents.find((a) => a.name === name); }
+  send() { this.win.postMessage({ type: 'agents' }, '*'); }
+  set(name, state) {
+    const a = this.who(name);
+    delete a.detail;
+    Object.assign(a, state);
+    this.send();
+  }
+  event(name, kind, text) {
+    const a = this.who(name);
+    a.events = [...a.events, { kind, name: text, at: this.win.Date.now() }];
+    this.send();
+  }
+  call(name, agentType, task) {
+    const a = this.who(name);
+    a.subagents = [...a.subagents, { id: 's' + a.subagents.length + agentType, name: agentType.replace(/-/g, ' '), agentType, task, ...DO.read('office.js') }];
+    this.send();
+  }
+  test(name, state) {
+    this.who(name).test = { state, command: 'npm test', at: this.win.Date.now() };
+    this.send();
+  }
+  hour(h) { this.office.setHour(h); }
+  /** Shoot the lounge basketball the way a mouse would: press on the ball, pull back, let go. */
+  shoot(flight) {
+    const { hoop, HOOP, toClient } = this.office;
+    const ball = hoop.balls.find((b) => b.state === 'ready');
+    if (!ball) return;
+    const G = 300, POWER = 4.8; // the office's own gravity and slingshot strength
+    const vx = (HOOP.x - ball.x) / flight;
+    const vy = (HOOP.rimY - (ball.y - 4) - 0.5 * G * flight * flight) / flight;
+    const mouse = (type, target, wx, wy) => {
+      const p = toClient(wx, wy);
+      target.dispatchEvent(new this.win.MouseEvent(type, { bubbles: true, button: 0, clientX: p.x, clientY: p.y }));
+    };
+    mouse('mousedown', this.win.document.getElementById('office'), ball.x, ball.y - 3);
+    mouse('mousemove', this.win, ball.x - vx / POWER, ball.y - 4 - vy / POWER);
+    mouse('mouseup', this.win, ball.x - vx / POWER, ball.y - 4 - vy / POWER);
+  }
+
+  /** Run the office on to `until` seconds on the take's clock. */
+  async runTo(until) {
+    while (this.clock < until - 1e-6) {
+      let acted = false;
+      while (this.next < this.script.length && this.script[this.next][0] <= this.clock + 1e-6) {
+        this.script[this.next++][1](this);
+        acted = true;
+      }
+      if (acted) await this.vt.settle();
+      this.vt.step(1000 / FPS);
+      this.clock += 1 / FPS;
+      if (acted || this.clock < 0) await this.vt.settle();
+    }
+  }
+
+  /** World pixel -> pixel inside the take's own page. */
+  point(wx, wy) {
+    const a = this.office.toClient(0, 0);
+    const b = this.office.toClient(100, 100);
+    return { x: a.x + ((b.x - a.x) * wx) / 100, y: a.y + ((b.y - a.y) * wy) / 100 };
+  }
+}
+
+// ------------------------------------------------------------------ the storyboard
+
+/**
+ * A shot looks at one take through a camera. Each camera keyframe is [seconds into the shot, x, y, zoom]:
+ * the world pixel (the office is 720 x 256) in the middle of the picture, and how many screen pixels
+ * one world pixel gets. The picture is everything above the caption band.
+ */
+const PICTURE = { top: 0, bottom: 900 };
+const SCENES = [
+  { id: 'hook', t0: 0, t1: 2.5 },
+  { id: 'reveal', t0: 2.5, t1: 5, take: 'main', takeAt: 0 },
+  { id: 'shot', t0: 5, t1: 7.5, take: 'main', takeAt: 2.5, cam: [[0, 176, 172, 5.4], [2.5, 176, 170, 5.8]],
+    kicker: 'LIVE ACTIVITY', line: 'They type. They read. They <b>ask first</b>.' },
+  { id: 'shot', t0: 7.5, t1: 10, take: 'team', takeAt: 0.5, cam: [[0, 215, 158, 4.6], [0.5, 215, 158, 4.6], [1.7, 300, 122, 4.6], [2.5, 296, 122, 4.7]],
+    kicker: 'TEAMWORK', line: 'Leads call teammates by <b>paper plane</b>.' },
+  { id: 'shot', t0: 10, t1: 12.5, take: 'ship', takeAt: 0.3, cam: [[0, 192, 187, 6.4], [0.5, 192, 187, 6.4], [1.2, 206, 122, 6.4], [1.8, 246, 74, 6.4], [2.5, 304, 70, 6.4]],
+    kicker: 'SHIP IT', line: 'Every push launches a <b>rocket</b>.' },
+  { id: 'shot', t0: 12.5, t1: 15, take: 'tests', takeAt: 0, cam: [[0, 176, 172, 5.4], [2.5, 176, 168, 5.8]],
+    kicker: 'CELEBRATIONS', line: 'Tests pass? <b>Confetti.</b>' },
+  { id: 'shot', t0: 15, t1: 17.5, take: 'lounge', takeAt: 0, cam: [[0, 530, 92, 4.9], [2.5, 536, 92, 5.1]],
+    kicker: 'LOUNGE LIFE', line: 'Nothing to do? <b>Pool, arcade, hoops.</b>' },
+  { id: 'outro', t0: 17.5, t1: 20 },
+];
+/** Where the camera is `local` seconds into a shot: a smooth curve through the keyframes. */
+function camera(keys, local) {
+  let i = 0;
+  while (i < keys.length - 2 && local >= keys[i + 1][0]) i++;
+  const p1 = keys[i];
+  const p2 = keys[Math.min(i + 1, keys.length - 1)];
+  const p0 = keys[Math.max(i - 1, 0)];
+  const p3 = keys[Math.min(i + 2, keys.length - 1)];
+  const k = p2[0] > p1[0] ? clamp((local - p1[0]) / (p2[0] - p1[0])) : 0;
+  // Catmull-Rom: passes through every keyframe without stopping at it
+  const through = (n) => 0.5 * (2 * p1[n] + (p2[n] - p0[n]) * k + (2 * p0[n] - 5 * p1[n] + 4 * p2[n] - p3[n]) * k * k + (3 * p1[n] - p0[n] - 3 * p2[n] + p3[n]) * k * k * k);
+  return { x: through(1), y: through(2), zoom: through(3) };
+}
+let scenes = SCENES;
+let duration = 20;
+
+const LOG = ['Reading package.json', 'Editing agentManager.ts', 'Running npm run build', 'Searching TODO', 'Thinking…', 'Running npm test', 'Needs your approval', 'Editing office.js', 'Reading sprites.js', 'Running git commit', 'Searching hoopStep', 'Editing README.md', 'Running git push', 'Reading transcript.ts', 'Thinking…', 'Editing hooks.ts', 'Running npm test', 'Needs your approval', 'Reading types.ts', 'Editing chat.ts', 'Searching flaky', 'Running npm run compile', 'Editing notify.ts', 'Reading paths.ts', 'Thinking…', 'Running npm test'];
+const QUESTION = 'What are your agents\ndoing <b>right now?</b>';
+
+/** The first `n` letters of a line that may hold <b> tags, the rest kept as invisible space. */
+function typed(html, n) {
+  let out = '';
+  let seen = 0;
+  let open = true;
+  for (const part of html.split(/(<\/?b>)/)) {
+    if (part.startsWith('<')) { out += part; continue; }
+    for (const ch of part) {
+      if (open && seen >= n && ch !== '\n') { out += '<span style="visibility:hidden">'; open = false; }
+      out += ch;
+      if (ch !== '\n') seen++;
+    }
+    if (!open) { out += '</span>'; open = true; }
+  }
+  return out;
+}
+const plain = (html) => html.replace(/<\/?b>|\n/g, '').length;
+
+const takes = {};
+const film = (window.film = {
+  fps: FPS,
+  get frames() { return Math.round(duration * FPS); },
+  get duration() { return duration; },
+
+  async prepare() {
+    [vtSource, previewSource] = await Promise.all([fetch('vt.js').then((r) => r.text()), fetch('/dev/preview.html').then((r) => r.text())]);
+    await document.fonts.load("40px 'Press Start 2P'");
+    await $('icon').decode().catch(() => {});
+    const solo = params.get('solo');
+    if (solo) {
+      duration = Number(params.get('len')) || 10;
+      const like = SCENES.find((s) => s.take === solo && s.id === 'shot');
+      scenes = [{ ...like, t0: 0, t1: duration, takeAt: Number(params.get('at')) || 0, cam: params.has('wide') ? [[0, 360, 128, 3.5]] : params.has('still') ? [like.cam[0]] : like.cam }];
+      $('dev').hidden = false;
+    }
+    for (const s of scenes) {
+      if (!s.take || takes[s.take]) continue;
+      const take = (takes[s.take] = new Take(s.take));
+      await take.load();
+      if (take.id === 'lounge' && params.has('hour')) take.hour(Number(params.get('hour')));
+      await take.runTo(s.takeAt);
+    }
+    await this.frame(0);
+  },
+
+  /** Draw frame `i`. Frames must be asked for in order: the office cannot run backwards. */
+  async frame(i) {
+    const T = i / FPS;
+    const scene = scenes.find((s) => T >= s.t0 - 1e-6 && T < s.t1 - 1e-6) || scenes[scenes.length - 1];
+    const local = T - scene.t0;
+    const take = scene.take ? takes[scene.take] : null;
+    if (take) await take.runTo(scene.takeAt + local);
+
+    // ---- which layers show
+    $('hook').style.display = scene.id === 'hook' ? '' : 'none';
+    $('outro').style.display = scene.id === 'outro' ? '' : 'none';
+    $('title').style.display = $('tagline').style.display = scene.id === 'reveal' ? '' : 'none';
+    $('caption').style.display = $('count').style.display = scene.id === 'shot' ? '' : 'none';
+    // The takes stay laid out the whole time (the office reloads if its pane loses its size); the hook and
+    // the outro simply cover them.
+    $('rule').style.display = take ? '' : 'none';
+    for (const t of Object.values(takes)) t.frame.style.visibility = t === take ? 'visible' : 'hidden';
+
+    if (scene.id === 'hook') {
+      const lines = Math.floor(local * FPS / 3) + 6;
+      $('log').innerHTML = LOG.slice(Math.max(0, lines - 17), lines)
+        .map((l) => `<span class="dot">●</span> ${l.startsWith('Needs') ? `<span class="hot">${l}</span>` : l}`).join('\n');
+      const n = Math.floor((local - 0.2) * FPS * 2);
+      $('question').innerHTML = typed(QUESTION, n);
+      $('question').style.visibility = n > 0 ? 'visible' : 'hidden';
+    }
+
+    if (scene.id === 'reveal') {
+      // The whole panel, toolbar and all, opens like a screen switching on.
+      const s = 1920 / 1440;
+      const h = 556 * s;
+      const open = easeOut(local / 0.2);
+      const top = 540 - (h / 2) * open;
+      Object.assign($('view').style, { top: top + 'px', height: h * open + 'px' });
+      take.frame.style.transform = `translate(0px, ${540 - h / 2 - top}px) scale(${s})`;
+      $('rule').style.display = 'none';
+      const drop = easeOut((local - 0.1) / 0.2);
+      $('title').style.transform = `translateY(${Math.round((1 - drop) * -8) * 6}px)`;
+      $('title').style.opacity = local > 0.1 ? 1 : 0;
+      $('tagline').innerHTML = typed('Your <b>Claude Code</b> agents, in a pixel office.', Math.floor((local - 0.3) * FPS * 4));
+    }
+
+    if (scene.id === 'shot') {
+      const cam = camera(scene.cam, local);
+      const zoom = cam.zoom; // screen px per world px
+      // never look past the edge of the office
+      const halfW = 960 / zoom;
+      const halfH = (PICTURE.bottom - PICTURE.top) / 2 / zoom;
+      const cx = clamp(cam.x, halfW, 720 - halfW);
+      const cy = clamp(cam.y, halfH, 256 - halfH);
+      const o = take.point(0, 0);
+      const unit = take.point(1, 1).x - o.x; // take-page px per world px
+      const s = zoom / unit;
+      const midY = (PICTURE.top + PICTURE.bottom) / 2;
+      const x = 960 - s * (o.x + cx * unit);
+      const y = midY - s * (o.y + cy * unit);
+      Object.assign($('view').style, { top: PICTURE.top + 'px', height: PICTURE.bottom - PICTURE.top + 'px' });
+      take.frame.style.transform = `translate(${x.toFixed(2)}px, ${(y - PICTURE.top).toFixed(2)}px) scale(${s.toFixed(4)})`;
+      $('rule').style.top = PICTURE.bottom + 'px';
+      $('kicker').textContent = scene.kicker;
+      $('line').innerHTML = typed(scene.line, Math.floor((local - 0.1) * FPS * 3));
+      const up = easeOut(local / 0.15);
+      $('caption').style.transform = `translateY(${Math.round((1 - up) * 4) * 6}px)`;
+      const shots = scenes.filter((x) => x.id === 'shot');
+      $('count').textContent = shots.length > 1 ? `${shots.indexOf(scene) + 1}/${shots.length}` : '';
+    }
+
+    if (scene.id === 'outro') {
+      const pop = easeOut(local / 0.2);
+      $('icon').style.transform = `scale(${(0.6 + 0.4 * pop).toFixed(3)})`;
+      $('name').style.opacity = local > 0.15 ? 1 : 0;
+      $('sub').style.opacity = local > 0.3 ? 1 : 0;
+      const cta = easeOut((local - 0.55) / 0.2);
+      $('cta').style.opacity = local > 0.55 ? 1 : 0;
+      $('cta').style.transform = `translateX(-50%) translateY(${Math.round((1 - cta) * 5) * 6}px)`;
+      $('cmd').style.opacity = local > 0.9 ? 1 : 0;
+    }
+
+    // A short white flash on the two big cuts.
+    const sinceCut = Math.min(...[2.5, 17.5].map((c) => (T >= c ? T - c : 9)));
+    $('flash').style.opacity = scenes === SCENES ? (0.85 * (1 - clamp(sinceCut / 0.14))).toFixed(3) : 0;
+    if (!$('dev').hidden) $('dev').textContent = `${scene.take || scene.id} ${(scene.takeAt + local).toFixed(2)}s`;
+  },
+
+  /** Every note the offices played while on screen, timed on the film's clock. */
+  sounds() {
+    const out = [];
+    for (const s of scenes) {
+      if (!s.take) continue;
+      const take = takes[s.take];
+      for (const n of take.vt.sounds()) {
+        const at = s.t0 + (n.start * 1000 - take.zeroAt) / 1000 - s.takeAt;
+        if (at < s.t0 - 0.02 || at >= s.t1) continue;
+        const shift = at - n.start;
+        const move = (events) => events.map(([kind, v, when, k]) => [kind, v, when + shift, k]);
+        out.push({ type: n.type, start: at, stop: n.stop + shift, freq: move(n.freq), gain: move(n.gain) });
+      }
+    }
+    return out.sort((a, b) => a.start - b.start);
+  },
+});
+
+// Watching in a browser: fit the window and play in real time.
+if (params.has('play')) {
+  const fit = () => { $('film').style.transform = `scale(${Math.min(innerWidth / 1920, innerHeight / 1080)})`; };
+  addEventListener('resize', fit);
+  fit();
+  film.prepare().then(async () => {
+    const began = performance.now();
+    for (let i = 0; i < film.frames; i++) {
+      await film.frame(i);
+      const wait = began + ((i + 1) * 1000) / FPS - performance.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    }
+    if (params.has('loop')) location.reload(); // the offices cannot rewind, so start over
+  });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "pixel-hq-launch-video",
+  "private": true,
+  "description": "Renders the Pixel HQ launch video from the real office (dev/preview.html).",
+  "scripts": {
+    "render": "node render.js"
+  },
+  "devDependencies": {
+    "@fontsource/press-start-2p": "^5.0.0",
+    "ffmpeg-static": "^5.2.0",
+    "puppeteer-core": "^24.0.0"
+  }
+}

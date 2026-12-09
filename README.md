@@ -5,6 +5,10 @@ Agents waiting for you relax in the **lounge**; when you give one a task it hurr
 in the office, types while editing or running commands, reads while searching, raises a flag when it
 needs your approval, and heads back to the lounge when it's done.
 
+[![Pixel HQ in 20 seconds: agents at work, a teammate called by paper plane, a rocket on every push, confetti when tests pass and hoops in the lounge](docs/media/pixel-hq-launch.gif)](docs/media/pixel-hq-launch.mp4)
+
+**Pixel HQ in 20 seconds.** [Watch it with sound](docs/media/pixel-hq-launch.mp4) (MP4, 8 MB).
+
 ![Pixel HQ: agents at work in the office while others relax in the lounge](docs/media/overview.gif)
 
 ## Getting started
