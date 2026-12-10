@@ -92,6 +92,7 @@
   <button id="compactEv">Compact</button>
   <button id="models">Models</button>
   <button id="hourBtn">Hour: now</button>
+  <button id="seasonBtn">Season: auto</button>
 </div>
 <script>
   // Fake extension host: answers the webview like the real extension would.
@@ -374,6 +375,13 @@
     const h = HOURS[++hourIdx % HOURS.length];
     window.__pixelOffice.setHour(h);
     e.target.textContent = 'Hour: ' + (h == null ? 'now' : h);
+  };
+  const SEASON_LIST = ['auto', 'spring', 'summer', 'autumn', 'winter', 'halloween', 'christmas', 'off'];
+  let seasonIdx = 0;
+  document.getElementById('seasonBtn').onclick = (e) => {
+    const n = SEASON_LIST[++seasonIdx % SEASON_LIST.length];
+    window.__pixelOffice.setSeason(n);
+    e.target.textContent = 'Season: ' + n;
   };
 </script>
 <script src="../media/sprites.js"></script>

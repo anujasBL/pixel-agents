@@ -312,6 +312,34 @@
           "default": true,
           "description": "A basketball hoop in the lounge: drag back from the ball and let go to shoot, or click the hoop for a 30-second shootout."
         },
+        "pixelOffice.seasons": {
+          "type": "boolean",
+          "default": true,
+          "description": "Seasonal decorations: string lights, hats, dressed-up plants and weather in the office windows for the time of year."
+        },
+        "pixelOffice.season": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "spring",
+            "summer",
+            "autumn",
+            "winter",
+            "halloween",
+            "christmas"
+          ],
+          "enumDescriptions": [
+            "Follow the calendar: Christmas Dec 1 to Jan 2, Halloween Oct 20 to Nov 1, otherwise the season",
+            "Blossoms and petals",
+            "Bunting, sunflowers and straw hats",
+            "Falling leaves and leaf garlands",
+            "Snow and icicles",
+            "Pumpkins, cobwebs, bats and witch hats",
+            "Tree, lights, wreath and Santa hats"
+          ],
+          "default": "auto",
+          "description": "Which seasonal theme to show when seasonal decorations are on."
+        },
         "pixelOffice.showOnSessionStart": {
           "type": "boolean",
           "default": false,

@@ -54,7 +54,8 @@ Tip: drag the **Pixel HQ** tab into the side bar if you'd rather have the office
 
 **Office life**
 - **[Hoops](#hoops)**: drag back from the ball and shoot, or play a 30-second shootout for a best score.
-- **[Lounge life](#lounge-life)**: idle agents play pool, video games and arcade machines, and grab coffee and snacks.
+- **[Lounge life](#lounge-life)**: idle agents play pool, darts, ping-pong, chess, video games and arcade machines, and grab coffee and snacks.
+- **[Seasons](#seasons)**: string lights, Santa hats and a tree for Christmas; pumpkins and witch hats for Halloween; snow, leaves, blossoms and bunting the rest of the year.
 - **[Celebrations](#celebrations)**: confetti and cheering teammates when tests pass.
 - **[Time of day](#time-of-day)**: the windows show the real sky, and the office dims to lamp light after dark.
 - **[Office cat](#office-cat)**: Pixel wanders, naps and visits the agents.
@@ -129,11 +130,19 @@ parcels with it. Hover the outbox for the commits waiting to be pushed and the l
 
 ![Agents playing pool, video games and arcade machines in the lounge](docs/media/lounge-life.gif)
 
+![The lounge with a chess game, a ping-pong match, darts and pool going, dressed for Christmas](docs/media/lounge-games.png)
+
 The lounge (right room) has a sofa corner, a coffee bar with an espresso machine,
-a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets and a pool table. Agents waiting
+a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets, a pool table, a ping-pong table, a dart board and a chess table. Agents waiting
 for a call wander off now and then: they brew a coffee (steam, then they carry the mug around), grab a
 snack, play a racing game on the TV (a second agent often joins), play an arcade shooter, or shoot pool. Balls really roll,
-bounce and drop into pockets. A call always wins: they drop everything and head to a desk.
+bounce and drop into pockets.
+
+- **Ping-pong**: two players rally across the net, the ball bouncing on each half, until someone misses and serves again.
+- **Darts**: up to two players throw at the board above the coffee bar. The darts stay in the board, in the thrower's shirt colour, and a bullseye gets a sparkle. After six darts the board is cleared.
+- **Chess**: two players sit at the table and take turns; pieces move, get taken, and a new game starts when a king falls.
+
+A lone player waits for company, so a second agent often joins. A call always wins: they drop everything and head to a desk.
 
 ### Celebrations
 
@@ -207,6 +216,27 @@ Each character shows what its agent is doing:
 The windows show the real sky (dawn, day with clouds, sunset, night with stars and a
 moon), the wall clock tells the local time, and after dark the office dims to lamp light at occupied
 seats and the glow of the lounge's screens and machines.
+
+### Seasons
+
+![The office at dusk, dressed for Christmas](docs/media/seasons-christmas.png)
+
+The office dresses up for the time of year, following your clock's calendar:
+
+| Season | When | What changes |
+|---|---|---|
+| Christmas | Dec 1 to Jan 2 | Blinking string lights, a wreath on the door, decorated trees, Santa hats, snow and a snowman in the windows |
+| Halloween | Oct 20 to Nov 1 | Orange and purple lights, glowing pumpkins, cobwebs, hanging spiders, witch hats, bats and bare trees outside |
+| Winter | rest of Dec to Feb | Icicles, snowy plants, beanies, falling snow |
+| Spring | Mar to May | Flower garlands, blossoming plants, falling petals, green hills |
+| Summer | Jun to Aug | Bunting, sunflowers, straw hats, a high sun |
+| Autumn | Sep to Nov | Leaf garlands, orange and red leaves falling past the windows |
+
+![The office on a Halloween night](docs/media/seasons-halloween.png)
+
+Leads keep their crowns; everyone else gets the season's hat. After dark the lights glow and the pumpkins
+and trees light up. Turn it off with **Seasonal decorations** in the ⚙ menu (`pixelOffice.seasons`), or
+fix one theme all year with `pixelOffice.season` (for example `halloween`, or `auto` to follow the calendar).
 
 ### Rules cabinet & skills library
 
@@ -416,7 +446,7 @@ the tests passed ("Ada finished: changed 3 files (+57 −12), tests passed ✓")
 
 The ⚙ button in the toolbar opens these settings: a volume slider; switches for the chime, action tones,
 background music, speech bubbles, the leads table, day and night, paper planes, rockets and confetti,
-the office cat, the hoop, sessions started elsewhere, approving from the office and showing the office when a session
+the office cat, seasonal decorations, the hoop, sessions started elsewhere, approving from the office and showing the office when a session
 starts; how long a lead waits for more work; and links to add the `/pixel-hq` command and to today's report.
 Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
 opens the full list.
@@ -556,6 +586,8 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 | `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes, confetti when tests pass |
 | `pixelOffice.pet` | `true` | Pixel, the office cat |
 | `pixelOffice.hoops` | `true` | A basketball hoop in the lounge, with 30-second shootouts |
+| `pixelOffice.seasons` | `true` | Seasonal decorations: lights, hats, plants and weather in the windows |
+| `pixelOffice.season` | `auto` | Fix a theme (`spring`, `summer`, `autumn`, `winter`, `halloween`, `christmas`) or follow the calendar with `auto` |
 | `pixelOffice.notifications` | `whenHidden` | VS Code notifications for approvals, questions and finished turns: `whenHidden`, `always` or `off` |
 | `pixelOffice.showOnSessionStart` | `false` | Bring the office into view, without taking focus, when a Claude Code session starts |
 | `pixelOffice.approveFromOffice` | `false` | Answer permission requests in the office while it's visible (needs hooks) |

@@ -208,6 +208,12 @@
   ];
   const POOL = { x: (38 + SH_POOL) * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[38, 7], [39, 7], [40, 7], [38, 8], [39, 8], [40, 8]].map(([x, y]) => [x + SH_POOL, y]) };
 
+  // Lounge games: ping-pong along the bottom of the pool corner, a dart board above the coffee bar, a chess table by the sofas.
+  const PINGPONG = { x: (35 + SH_POOL) * T, y: 11 * T + 2, w: 48, h: 26, tiles: [35, 36, 37].flatMap((x) => [11, 12].map((y) => [x + SH_POOL, y])) };
+  const DARTBOARD = { x: (31 + SH_BAR) * T + 1, y: 9, w: 14, h: 14, cx: (31 + SH_BAR) * T + 8, cy: 16 };
+  const CHESS = { x: (25 + SH_L) * T + 1, y: 11 * T + 1, w: 30, h: 30, tiles: [25, 26].flatMap((x) => [11, 12].map((y) => [x + SH_L, y])) };
+  const CHESS_SEAT_Y = 11 * T + 26;
+
   /** Places in the lounge. Seats are preferred over standing spots. */
   const LOUNGE = [
     ...[0, 1, 2].map((i) => ({ approach: [25 + SH_L + i, 5], pos: { x: (25 + SH_L + i) * T + 8, y: SOFA_TOP.y + 22 }, pose: 'sofa', dir: 'down', sortY: SOFA_TOP.y + 22.5, seat: true })),
@@ -229,9 +235,17 @@
     { act: 'snack', approach: [40 + SH_R, 4], dir: 'up' },
     { act: 'arcade', approach: [42 + SH_R, 4], dir: 'up', cabinet: 0 },
     { act: 'arcade', approach: [43 + SH_R, 4], dir: 'up', cabinet: 1 },
+    { act: 'darts', approach: [30 + SH_BAR, 6], dir: 'up', side: 0 },
+    { act: 'darts', approach: [32 + SH_BAR, 6], dir: 'up', side: 1 },
+    { act: 'pingpong', approach: [34 + SH_POOL, 11], dir: 'right', side: 0 },
+    { act: 'pingpong', approach: [38 + SH_POOL, 11], dir: 'left', side: 1 },
+    { act: 'chess', approach: [24 + SH_L, 11], pos: { x: (24 + SH_L) * T + 9, y: CHESS_SEAT_Y }, pose: 'sit', dir: 'right', sortY: CHESS_SEAT_Y + 4, stool: true, side: 0 },
+    { act: 'chess', approach: [27 + SH_L, 11], pos: { x: (27 + SH_L) * T + 7, y: CHESS_SEAT_Y }, pose: 'sit', dir: 'left', sortY: CHESS_SEAT_Y + 4, stool: true, side: 1 },
   ];
   for (const a of ACTIVITY_SPOTS) LOUNGE.push(a);
-  const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000] };
+  const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000], darts: [20_000, 45_000], pingpong: [25_000, 60_000], chess: [40_000, 90_000] };
+  /** Activities for two: a lone player waits for company, so these are joined more often. */
+  const TWO_PLAYER = ['pool', 'game', 'darts', 'pingpong', 'chess'];
 
   /** Office nameplate on the back wall, between the whiteboard and the clock. */
   const SIGN = { x: 116 + MID * T, y: 7, w: S.SIGN_W, h: S.SIGN_H };
@@ -265,6 +279,10 @@
   const rockets = [];
   const planes = [];
   let hourOverride = null; // preview hook: pretend it's this hour
+  /** Seasonal theme: 'none' (off), spring, summer, autumn, winter, halloween or christmas. */
+  let season = 'none';
+  let seasonSetting = 'auto'; // pixelOffice.season: auto follows the calendar
+  let seasonDate = null; // preview hook: pretend it's this date
 
   const PLANTS = [
     { tile: [PART_X - 1, ROWS - 1], kind: 0 },
@@ -285,7 +303,7 @@
   for (const p of PLANTS) block(p.tile[0], p.tile[1]);
   for (const [x, y] of RACK.tiles) block(x, y);
   for (const r of Object.values(RESOURCES)) if (r.tile) block(r.tile[0], r.tile[1]);
-  for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL]) for (const [x, y] of thing.tiles) block(x, y);
+  for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL, PINGPONG, CHESS]) for (const [x, y] of thing.tiles) block(x, y);
   for (const a of ARCADES) block(a.tile[0], a.tile[1]);
   for (let x = 25 + SH_L; x <= 27 + SH_L; x++) {
     block(x, 4); // top sofa
@@ -457,7 +475,189 @@
     R(7, ey - 9, 5, 1, '#f4fff6'); // ← arrow
     R(6, ey - 10, 1, 3, '#f4fff6');
     R(5, ey - 9, 1, 1, '#f4fff6');
+    drawSeasonWalls(g, R);
     return c;
+  }
+
+  // ------------------------------------------------------------------ seasons
+
+  const SEASONS = ['spring', 'summer', 'autumn', 'winter', 'halloween', 'christmas'];
+  const BULBS = {
+    christmas: ['#ff5252', '#ffd23f', '#4fc3f7', '#7bdc6f'],
+    halloween: ['#ff9a2e', '#b36bff', '#ff9a2e', '#8ae65c'],
+  };
+
+  /** The season for a date: Christmas runs Dec 1 to Jan 2, Halloween Oct 20 to Nov 1, the rest follow the calendar. */
+  function seasonFor(d) {
+    const m = d.getMonth() + 1;
+    const day = d.getDate();
+    if (m === 12 || (m === 1 && day <= 2)) return 'christmas';
+    if ((m === 10 && day >= 20) || (m === 11 && day === 1)) return 'halloween';
+    if (m >= 3 && m <= 5) return 'spring';
+    if (m >= 6 && m <= 8) return 'summer';
+    if (m >= 9 && m <= 11) return 'autumn';
+    return 'winter';
+  }
+
+  /** The wall strands: cord sag at x within a span, and the bulb positions along it. */
+  function strandSpans() {
+    return [[2, PART_X * T - 2], [(PART_X + 1) * T + 2, WORLD_W - 2]];
+  }
+  const sag = (x, x0) => 3 + Math.round(2.5 * Math.sin((((x - x0) % 32) / 32) * Math.PI));
+  function bulbPoints() {
+    const pts = [];
+    for (const [x0, x1] of strandSpans()) for (let x = x0 + 4; x < x1; x += 8) pts.push({ x, y: sag(x, x0) + 1 });
+    return pts;
+  }
+
+  /** Static wall decorations for the season, painted into the background. */
+  function drawSeasonWalls(g, R) {
+    if (season === 'none') return;
+    const spans = strandSpans();
+    const draw = (spr, x, y) => g.drawImage(spr, x - 1, y - 1);
+    if (BULBS[season]) {
+      for (const [x0, x1] of spans) for (let x = x0; x < x1; x++) R(x, sag(x, x0), 1, 1, season === 'christmas' ? '#2f5a3a' : '#3a2a4a');
+    }
+    if (season === 'christmas') {
+      draw(S.wreath(), DOOR_TILE[0] * T + 2, 30);
+    } else if (season === 'halloween') {
+      draw(S.cobweb(), 3, 3);
+      draw(S.cobweb(), (PART_X + 1) * T + 3, 3);
+      for (const [x, y] of [[140 + MID * T, 36], [(26 + SH_L) * T, 34], [(41 + SH_R) * T - 20, 8]]) {
+        R(x, y, 1, 3, '#4a4560'); // hanging spiders
+        R(x - 1, y + 3, 3, 2, '#1b1a26');
+      }
+    } else if (season === 'winter') {
+      for (const [x0, x1] of spans) {
+        for (let x = x0, i = 0; x < x1; x += 5, i++) {
+          R(x, 3, 3, 1, '#f5f9ff');
+          R(x, 4, 2, 1 + ((i * 7) % 4), '#dff3ff');
+        }
+      }
+    } else if (season === 'autumn') {
+      const cols = ['#e8861f', '#c0392b', '#f2c14e', '#a85a1c'];
+      for (const [x0, x1] of spans) {
+        for (let x = x0, i = 0; x < x1; x += 6, i++) {
+          R(x, 3, 6, 1, '#6b4a32');
+          R(x, 4 + (i % 2), 3, 2, cols[i % cols.length]);
+        }
+      }
+    } else if (season === 'spring') {
+      for (const [x0, x1] of spans) {
+        for (let x = x0; x < x1; x++) R(x, 3 + (x % 4 === 0 ? 1 : 0), 1, 1, '#4f9a52');
+        for (let x = x0 + 3, i = 0; x < x1; x += 7, i++) {
+          R(x, 4, 3, 3, ['#ff8fb8', '#ffffff', '#ffd45c', '#c9a0ff'][i % 4]);
+          R(x + 1, 5, 1, 1, '#ffd45c');
+        }
+      }
+    } else if (season === 'summer') {
+      const cols = ['#e5584f', '#f2c14e', '#2fb3c4', '#ffffff'];
+      for (const [x0, x1] of spans) {
+        for (let x = x0; x < x1; x++) R(x, sag(x, x0) - 1, 1, 1, '#d8c9ac');
+        for (let x = x0 + 2, i = 0; x < x1 - 4; x += 8, i++) {
+          const y = sag(x, x0);
+          R(x, y, 5, 1, cols[i % 4]);
+          R(x + 1, y + 1, 3, 1, cols[i % 4]);
+          R(x + 2, y + 2, 1, 1, cols[i % 4]);
+        }
+      }
+    }
+  }
+
+  const skyBits = [[], []]; // one list of drifting bits per window pane
+  const WEATHER = { christmas: 'snow', winter: 'snow', autumn: 'leaf', spring: 'petal', halloween: 'bat' };
+  const LEAF_COLORS = ['#e8861f', '#c0392b', '#f2c14e'];
+
+  /** Pick the season from the setting and the calendar; repaint the background when it changes. */
+  function refreshSeason() {
+    let next = 'none';
+    if (features.seasons) next = SEASONS.includes(seasonSetting) ? seasonSetting : seasonFor(seasonDate || new Date());
+    if (next === season) return;
+    season = next;
+    background = renderBackground();
+    skyKey = '';
+    for (const b of skyBits) b.length = 0;
+  }
+
+  function newSkyBit(kind, fresh) {
+    const x = rand(0, 32);
+    const y = fresh ? rand(-2, 18) : rand(-6, -1);
+    if (kind === 'snow') return { x, y, vx: rand(-2, 2), vy: rand(6, 13), ph: rand(0, 6), big: Math.random() < 0.25 };
+    if (kind === 'leaf') return { x, y, vx: rand(1, 4), vy: rand(5, 9), ph: rand(0, 6), c: LEAF_COLORS[Math.floor(Math.random() * LEAF_COLORS.length)] };
+    if (kind === 'petal') return { x, y, vx: rand(1, 3), vy: rand(4, 7), ph: rand(0, 6), c: Math.random() < 0.6 ? '#ff8fb8' : '#ffffff' };
+    return { x: fresh ? rand(0, 32) : -6, y: rand(3, 11), vx: rand(10, 16), vy: 0, ph: rand(0, 6) }; // bat
+  }
+
+  /** Snow, leaves, petals or bats drifting past the windows, and the blinking string lights. */
+  function drawSeasonLive(t, dt) {
+    if (season === 'none') return;
+    const kind = WEATHER[season];
+    if (kind) {
+      const night = nightLevel(hourNow());
+      PANES.forEach((p, idx) => {
+        const bits = skyBits[idx];
+        const want = kind === 'bat' ? 2 : 11;
+        while (bits.length < want) bits.push(newSkyBit(kind, true));
+        wctx.save();
+        wctx.beginPath();
+        wctx.rect(p.x, p.y, 32, 18);
+        wctx.clip();
+        for (let i = 0; i < bits.length; i++) {
+          const b = bits[i];
+          b.ph += dt * 2;
+          b.x += (b.vx + (kind === 'bat' ? 0 : Math.sin(b.ph) * 3)) * dt;
+          b.y += (kind === 'bat' ? Math.sin(b.ph * 1.5) * 6 : b.vy) * dt;
+          if (b.y > 18 || b.x > 34) {
+            bits[i] = newSkyBit(kind, false);
+            continue;
+          }
+          const x = Math.round(p.x + b.x), y = Math.round(p.y + b.y);
+          if (kind === 'snow') {
+            wctx.fillStyle = night > 0.5 ? '#dfe8ff' : '#ffffff';
+            wctx.fillRect(x, y, b.big ? 2 : 1, b.big ? 2 : 1);
+          } else if (kind === 'bat') {
+            wctx.fillStyle = '#15121f';
+            const up = Math.floor(t / 140 + b.ph) % 2;
+            wctx.fillRect(x + 2, y + 1, 1, 1);
+            wctx.fillRect(x, y + (up ? 0 : 1), 2, 1);
+            wctx.fillRect(x + 3, y + (up ? 0 : 1), 2, 1);
+          } else {
+            wctx.fillStyle = b.c;
+            wctx.fillRect(x, y, kind === 'leaf' ? 2 : 1, 1);
+            if (kind === 'leaf') wctx.fillRect(x + 1, y + 1, 1, 1);
+          }
+        }
+        wctx.restore();
+      });
+    }
+    const colors = BULBS[season];
+    if (colors) {
+      const night = nightLevel(hourNow());
+      bulbPoints().forEach((b, i) => {
+        const lit = (i + Math.floor(t / 450)) % 3 !== 0;
+        const c = colors[(i + Math.floor(t / 1800)) % colors.length];
+        if (lit && night > 0.2) {
+          wctx.globalAlpha = 0.22 * night;
+          wctx.fillStyle = c;
+          wctx.fillRect(b.x - 1, b.y - 1, 4, 4);
+          wctx.globalAlpha = 1;
+        }
+        wctx.fillStyle = lit ? c : S.mix(c, '#1d1b2b', 0.55);
+        wctx.fillRect(b.x, b.y, 2, 2);
+        wctx.fillStyle = '#2a2a33';
+        wctx.fillRect(b.x, b.y - 1, 2, 1);
+      });
+    }
+  }
+
+  /** Hat (or crown for a lead) for a character whose sprite is drawn at (x - 8, y - 24). */
+  function drawHeadgear(actor, x, y, alpha) {
+    if (isLead(actor)) {
+      sprite(S.crown(), x - 3, y - 28, alpha);
+      return;
+    }
+    const hat = season === 'none' ? null : S.hatFor(season);
+    if (hat) sprite(hat, x - Math.floor((hat.width - 2) / 2), y - 24 - (hat.height - 2) + 1, alpha);
   }
 
   // ------------------------------------------------------------------ state
@@ -483,6 +683,7 @@
     approveFromOffice: false,
     pet: true,
     hoops: true,
+    seasons: true,
     showOnSessionStart: false,
   };
   /** Claude Code has the /pixel-hq command from this extension. */
@@ -781,7 +982,7 @@
   function claimActivity(actor) {
     const free = LOUNGE.map((_, i) => i).filter((i) => LOUNGE[i].act && loungeOwner[i] == null);
     if (!free.length) return null;
-    const joinable = free.filter((i) => (LOUNGE[i].act === 'pool' || LOUNGE[i].act === 'game') && playersAt(LOUNGE[i].act).length === 1);
+    const joinable = free.filter((i) => TWO_PLAYER.includes(LOUNGE[i].act) && playersAt(LOUNGE[i].act).length === 1);
     const pool = joinable.length && Math.random() < 0.6 ? joinable : free;
     return claimSpot(actor, pool[Math.floor(Math.random() * pool.length)]);
   }
@@ -1332,7 +1533,7 @@
   world.width = WORLD_W;
   world.height = WORLD_H;
   const wctx = world.getContext('2d');
-  const background = renderBackground();
+  let background = renderBackground();
   const uiFont = getComputedStyle(document.body).fontFamily || 'system-ui, sans-serif';
   const armchairRight = S.armchair();
   const armchairLeft = (() => {
@@ -1682,7 +1883,7 @@
       wctx.rect(0, 0, WORLD_W, st.deskTopY + 2);
       wctx.clip();
       sprite(S.character(seated.palette, poseFor(seated, t)), seated.x - 8, seated.y - 24, seated.alpha);
-      if (isLead(seated)) sprite(S.crown(), seated.x - 3, seated.y - 28, seated.alpha);
+      drawHeadgear(seated, seated.x, seated.y, seated.alpha);
       wctx.restore();
     }
     if (owner && t < owner.paperUntil) drawPrintout(st.deskX + 12, st.deskTopY - 1);
@@ -1845,7 +2046,7 @@
       wctx.rect(0, 0, WORLD_W, s.st.clipY);
       wctx.clip();
       sprite(S.character(s.seated.palette, poseFor(s.seated, t)), s.seated.x - 8, s.seated.y - 24, s.seated.alpha);
-      if (isLead(s.seated)) sprite(S.crown(), s.seated.x - 3, s.seated.y - 28, s.seated.alpha);
+      drawHeadgear(s.seated, s.seated.x, s.seated.y, s.seated.alpha);
       wctx.restore();
     }
 
@@ -1916,7 +2117,7 @@
     for (const s of back) {
       if (s.seated) {
         sprite(S.character(s.seated.palette, poseFor(s.seated, t)), s.seated.x - 8, s.seated.y - 24, s.seated.alpha);
-        if (isLead(s.seated)) sprite(S.crown(), s.seated.x - 3, s.seated.y - 28, s.seated.alpha);
+        drawHeadgear(s.seated, s.seated.x, s.seated.y, s.seated.alpha);
         if (t < s.seated.readUntil) drawHeldUp(s.seated, s.st.side ? -1 : 1);
         drawSeatProps(s.seated, t, true, s.st.side ? -1 : 1);
       }
@@ -2260,6 +2461,239 @@
       wctx.fillStyle = '#ffd66b';
       wctx.fillRect(ship + 1, y + sc.h - 4, 1, 1);
     }
+  }
+
+  // ---- lounge games: darts, ping-pong, chess
+
+  const sideActor = (act, side) => playersAt(act).find((a) => LOUNGE[a.lounge].side === side);
+  const lastSeasonT = { v: 0, check: 0 };
+  function seasonDt(t) {
+    const dt = Math.min(0.1, lastSeasonT.v ? (t - lastSeasonT.v) / 1000 : 0);
+    lastSeasonT.v = t;
+    if (t - lastSeasonT.check > 60_000) {
+      lastSeasonT.check = t;
+      refreshSeason(); // the date may have rolled over
+    }
+    return dt;
+  }
+
+  function gameSound(kind) {
+    if (features.muted || firstSync || !features.actionTones) return;
+    const ac = audioCtx();
+    if (!ac) return;
+    const t0 = ac.currentTime + 0.005;
+    const N = (f, at, len, type, gain, glide) => note(ac, master, f, t0 + at, len, type, gain, glide);
+    if (kind === 'dart') (N(240, 0, 0.05, 'square', 0.01), N(120, 0, 0.08, 'sine', 0.03));
+    else if (kind === 'bull') N(1320, 0.02, 0.2, 'triangle', 0.022);
+    else if (kind === 'tock') N(950, 0, 0.035, 'square', 0.006);
+    else if (kind === 'move') N(320, 0, 0.06, 'sine', 0.025, 220);
+  }
+
+  // Darts: each player throws every few seconds at the board above the coffee bar; the darts stay in until six are in.
+  const dartGame = { stuck: [], flying: [], clearAt: 0, spark: null };
+
+  function dartsStep(t) {
+    const g = dartGame;
+    for (const a of playersAt('darts')) {
+      if (!a.dartAt) a.dartAt = t + rand(700, 1600);
+      if (t < a.dartAt || g.stuck.length + g.flying.length >= 6) continue;
+      a.dartAt = t + rand(1500, 3200);
+      a.waveUntil = t + 380; // throwing arm up
+      const r = Math.random() < 0.25 ? rand(3.5, 6) : Math.abs(Math.random() + Math.random() + Math.random() - 1.5) * 4;
+      const ang = rand(0, Math.PI * 2);
+      g.flying.push({ x0: a.x, y0: a.y - 14, tx: DARTBOARD.cx + Math.cos(ang) * r, ty: DARTBOARD.cy + Math.sin(ang) * r, start: t, dur: 520, color: S.paletteFor(a.palette).shirt, r });
+    }
+    for (const f of g.flying.slice()) {
+      if (t < f.start + f.dur) continue;
+      g.flying.splice(g.flying.indexOf(f), 1);
+      g.stuck.push({ x: f.tx, y: f.ty, color: f.color });
+      const bull = f.r < 1.3;
+      if (bull) g.spark = { x: f.tx, y: f.ty, at: t };
+      gameSound(bull ? 'bull' : 'dart');
+    }
+    if (g.stuck.length >= 6 && !g.flying.length && !g.clearAt) g.clearAt = t + 2500;
+    if (g.clearAt && t >= g.clearAt) {
+      g.stuck = [];
+      g.clearAt = 0;
+    }
+  }
+
+  function drawDartBoard(t) {
+    dartsStep(t);
+    sprite(S.dartBoard(), DARTBOARD.x, DARTBOARD.y);
+    for (const d of dartGame.stuck) {
+      wctx.fillStyle = d.color;
+      wctx.fillRect(Math.round(d.x) - 1, Math.round(d.y) - 1, 2, 2);
+      wctx.fillStyle = '#f5f1e6';
+      wctx.fillRect(Math.round(d.x), Math.round(d.y), 1, 1);
+    }
+    const sp = dartGame.spark;
+    if (sp && t - sp.at < 500) {
+      wctx.fillStyle = '#ffd66b';
+      for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3]]) wctx.fillRect(Math.round(sp.x + dx * (1 + (t - sp.at) / 400)), Math.round(sp.y + dy * (1 + (t - sp.at) / 400)), 1, 1);
+    }
+  }
+
+  /** Darts in the air go on the overlay pass, above the coffee bar and anyone standing near it. */
+  function drawDartFlights(t) {
+    for (const f of dartGame.flying) {
+      const s = Math.min(1, (t - f.start) / f.dur);
+      const e = 1 - (1 - s) * (1 - s);
+      const x = Math.round(f.x0 + (f.tx - f.x0) * e);
+      const y = Math.round(f.y0 + (f.ty - f.y0) * e - Math.sin(Math.PI * s) * 8);
+      wctx.fillStyle = f.color;
+      wctx.fillRect(x - 1, y, 2, s < 0.8 ? 3 : 2);
+      wctx.fillStyle = '#e9edf2';
+      wctx.fillRect(x, y - 1, 1, 1);
+    }
+  }
+
+  // Ping-pong: the ball goes back and forth with a bounce on each half; now and then a rally ends and one side serves again.
+  const PP_X = { l: 4, r: 43 };
+  const pong = { from: 0, start: 0, dur: 640, y0: 0, y1: 0, rally: 0, limit: 6, pauseUntil: 0 };
+
+  function pongStep(t) {
+    const left = sideActor('pingpong', 0);
+    const right = sideActor('pingpong', 1);
+    if (!left && !right) {
+      pong.start = 0;
+      return;
+    }
+    const top = PINGPONG.y + S.PINGPONG_TOP.y;
+    if (!pong.start) {
+      Object.assign(pong, { start: t, from: 0, y0: top + 10, y1: top + rand(5, 16), dur: 640, pauseUntil: 0, rally: 0 });
+    }
+    if (pong.pauseUntil) {
+      if (t < pong.pauseUntil) return;
+      Object.assign(pong, { pauseUntil: 0, start: t, y0: top + rand(5, 16), y1: top + rand(5, 16), dur: 640 });
+      return;
+    }
+    if (t < pong.start + pong.dur) return;
+    const hitter = pong.from === 0 ? right : left;
+    if (hitter) hitter.waveUntil = t + 260; // the receiving player swings
+    gameSound('tock');
+    pong.rally++;
+    if (pong.rally >= pong.limit) {
+      Object.assign(pong, { rally: 0, limit: Math.round(rand(4, 12)), pauseUntil: t + 1500, from: Math.random() < 0.5 ? 0 : 1, y0: pong.y1 });
+      return;
+    }
+    Object.assign(pong, { from: 1 - pong.from, start: t, y0: pong.y1, y1: top + rand(5, 16), dur: rand(520, 720) });
+  }
+
+  function drawPingPong(t) {
+    pongStep(t);
+    sprite(S.pingPongTable(), PINGPONG.x, PINGPONG.y);
+    const left = sideActor('pingpong', 0);
+    const right = sideActor('pingpong', 1);
+    const top = PINGPONG.y + S.PINGPONG_TOP.y;
+    if (!left && !right) {
+      wctx.fillStyle = '#fff7e0'; // a ball waiting on the table
+      wctx.fillRect(PINGPONG.x + 10, top + 12, 2, 2);
+      return;
+    }
+    const endY = (side) => (pong.from === side ? pong.y0 : pong.y1);
+    for (const [who, side] of [[left, 0], [right, 1]]) {
+      if (!who) continue;
+      wctx.fillStyle = '#d93a3a'; // paddle at the end of the table
+      wctx.fillRect(PINGPONG.x + (side ? 46 : 0), Math.round(endY(side)) - 2, 2, 4);
+      wctx.fillStyle = '#7a4a1e';
+      wctx.fillRect(PINGPONG.x + (side ? 48 : -1), Math.round(endY(side)), 1, 2);
+    }
+    if (pong.pauseUntil || !pong.start) return;
+    const s = Math.min(1, (t - pong.start) / pong.dur);
+    const xa = pong.from === 0 ? PP_X.l : PP_X.r;
+    const xb = pong.from === 0 ? PP_X.r : PP_X.l;
+    const x = Math.round(PINGPONG.x + xa + (xb - xa) * s);
+    const gy = pong.y0 + (pong.y1 - pong.y0) * s;
+    const z = s < 0.7 ? 9 * Math.sin((Math.PI * s) / 0.7) : 3 * Math.sin((Math.PI * (s - 0.7)) / 0.3);
+    wctx.fillStyle = 'rgba(0,0,0,0.25)';
+    wctx.fillRect(x, Math.round(gy), 2, 1);
+    wctx.fillStyle = '#fff7e0';
+    wctx.fillRect(x, Math.round(gy - z - 1), 2, 2);
+  }
+
+  // Chess: two players take turns; pieces slide about the board, now and then one is taken, and a game ends after a king falls.
+  const chess = { cells: [], turn: 1, moves: 0, nextAt: 0, last: null, resetAt: 0 };
+
+  function chessReset() {
+    const back = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
+    chess.cells = new Array(64).fill(null);
+    for (let c = 0; c < 8; c++) {
+      chess.cells[c] = { w: 0, k: back[c] };
+      chess.cells[8 + c] = { w: 0, k: 'p' };
+      chess.cells[48 + c] = { w: 1, k: 'p' };
+      chess.cells[56 + c] = { w: 1, k: back[c] };
+    }
+    Object.assign(chess, { turn: 1, moves: 0, last: null, resetAt: 0 });
+  }
+  chessReset();
+
+  function chessMoves(side) {
+    const moves = [];
+    chess.cells.forEach((p, i) => {
+      if (!p || p.w !== side) return;
+      const r = Math.floor(i / 8), c = i % 8;
+      const fwd = side ? -1 : 1;
+      const dirs = p.k === 'p' ? [[fwd, 0], [fwd, -1], [fwd, 1]] : p.k === 'r' ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : p.k === 'b' ? [[1, 1], [1, -1], [-1, 1], [-1, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+      const reach = p.k === 'p' || p.k === 'k' ? 1 : 3;
+      for (const [dr, dc] of dirs) {
+        for (let k = 1; k <= reach; k++) {
+          const nr = r + dr * k, nc = c + dc * k;
+          if (nr < 0 || nr > 7 || nc < 0 || nc > 7) break;
+          const tgt = chess.cells[nr * 8 + nc];
+          if (p.k === 'p' ? (dc === 0 ? tgt : !tgt || tgt.w === side) : tgt && tgt.w === side) break;
+          moves.push({ from: i, to: nr * 8 + nc, cap: !!tgt });
+          if (tgt) break;
+        }
+      }
+    });
+    return moves;
+  }
+
+  function chessStep(t) {
+    const white = sideActor('chess', 0);
+    const black = sideActor('chess', 1);
+    if (chess.resetAt && t >= chess.resetAt) chessReset();
+    if (!white || !black || chess.resetAt || t < chess.nextAt) return;
+    chess.nextAt = t + rand(2200, 4800);
+    const moves = chessMoves(chess.turn);
+    if (!moves.length) {
+      chess.resetAt = t + 2000;
+      return;
+    }
+    const caps = moves.filter((m) => m.cap);
+    const pool = caps.length && Math.random() < 0.35 ? caps : moves;
+    const m = pool[Math.floor(Math.random() * pool.length)];
+    const taken = chess.cells[m.to];
+    chess.cells[m.to] = chess.cells[m.from];
+    chess.cells[m.from] = null;
+    chess.last = { from: m.from, to: m.to, at: t };
+    chess.moves++;
+    (chess.turn ? white : black).waveUntil = t + 350; // reaches out to move
+    gameSound('move');
+    chess.turn = 1 - chess.turn;
+    if ((taken && taken.k === 'k') || chess.moves >= 36) chess.resetAt = t + 2500;
+  }
+
+  function drawChess(t) {
+    chessStep(t);
+    sprite(S.chessTable(), CHESS.x, CHESS.y);
+    const B = S.CHESS_BOARD;
+    const last = chess.last && t - chess.last.at < 900 ? chess.last : null;
+    if (last) {
+      wctx.fillStyle = 'rgba(255,214,107,0.7)';
+      for (const i of [last.from, last.to]) wctx.fillRect(CHESS.x + B.x + (i % 8) * B.cell, CHESS.y + B.y + Math.floor(i / 8) * B.cell, B.cell, B.cell);
+    }
+    chess.cells.forEach((p, i) => {
+      if (!p) return;
+      const x = CHESS.x + B.x + (i % 8) * B.cell, y = CHESS.y + B.y + Math.floor(i / 8) * B.cell;
+      wctx.fillStyle = p.w ? '#f7f3e8' : '#23222b';
+      wctx.fillRect(x, y, 2, 2);
+      if (p.k !== 'p') {
+        wctx.fillStyle = p.k === 'k' || p.k === 'q' ? '#ffd66b' : p.w ? '#b8b2a0' : '#6b6b80';
+        wctx.fillRect(x, y, 1, 1);
+      }
+    });
   }
 
   /** Steam and a blinking light while someone is making coffee. */
@@ -2667,7 +3101,7 @@
 
   /** Repaint the two window panes when the sky changes (every few minutes). */
   function paintSkies(h) {
-    const key = String(Math.round(h * 20));
+    const key = String(Math.round(h * 20)) + season;
     if (key === skyKey) return;
     skyKey = key;
     const [top, low] = skyColors(h);
@@ -2705,6 +3139,52 @@
         }
         R(3, 4, 7, 2, S.mix(low, '#ffffff', 0.5));
       }
+      if (season !== 'none') {
+        const dim = (col) => S.mix(col, '#141a36', night * 0.55);
+        if (season === 'christmas' || season === 'winter') {
+          R(0, 15, 32, 3, dim('#f5f9ff'));
+          R(0, 14, 9, 1, dim('#f5f9ff'));
+          R(20, 14, 12, 1, dim('#f5f9ff'));
+          if (season === 'christmas') {
+            const x = idx ? 22 : 8; // a snowman
+            R(x, 11, 4, 4, dim('#ffffff'));
+            R(x + 1, 9, 2, 2, dim('#ffffff'));
+            R(x + 1, 8, 2, 1, dim('#2b2238'));
+            R(x + 3, 10, 2, 1, dim('#e8861f'));
+          }
+        } else if (season === 'spring') {
+          R(0, 14, 32, 4, dim('#4fae5e'));
+          R(0, 13, 12, 1, dim('#4fae5e'));
+          for (const [x, y, c] of [[3, 15, '#ff8fb8'], [9, 16, '#ffffff'], [14, 15, '#ffd45c'], [22, 16, '#ff8fb8'], [27, 15, '#c9a0ff']]) R(x, y, 1, 1, dim(c));
+        } else if (season === 'summer') {
+          R(0, 14, 32, 4, dim('#5fb96a'));
+          R(0, 13, 8, 1, dim('#5fb96a'));
+          if (night < 0.05) {
+            R(idx ? 3 : 22, 2, 5, 5, '#ffe066'); // a high sun
+            R((idx ? 3 : 22) + 1, 1, 3, 7, '#ffe066');
+            R((idx ? 3 : 22) + 1, 3, 3, 3, '#fff3b0');
+          }
+        } else if (season === 'autumn') {
+          R(0, 15, 32, 3, dim('#a8702f'));
+          for (const [x, h, c] of [[4, 6, '#e8861f'], [12, 8, '#c0392b'], [23, 7, '#f2c14e']]) {
+            R(x + 1, 15 - h + 5, 1, h - 3, dim('#5a3a22'));
+            R(x - 2, 15 - h, 6, 5, dim(c));
+            R(x - 1, 15 - h - 1, 4, 1, dim(c));
+          }
+        } else if (season === 'halloween') {
+          R(0, 15, 32, 3, dim('#1f1a2e'));
+          for (const x of idx ? [4, 26] : [10, 24]) { // bare trees
+            R(x, 6, 1, 9, '#15121f');
+            R(x - 2, 8, 2, 1, '#15121f');
+            R(x + 1, 9, 3, 1, '#15121f');
+            R(x - 1, 6, 1, 2, '#15121f');
+          }
+          if (idx === 1) {
+            R(12, 3, 7, 7, night > 0.3 ? '#ffb347' : '#ffd9a0'); // a big pumpkin-coloured moon
+            R(13, 2, 5, 9, night > 0.3 ? '#ffb347' : '#ffd9a0');
+          }
+        }
+      }
       R(15, 0, 2, 18, '#e9edf2'); // window bars
       R(0, 8, 32, 1, '#e9edf2');
     });
@@ -2732,6 +3212,13 @@
     out.push({ x: TV_POS.x + 24, y: TV_POS.y + 16, r: 36, c: [120, 170, 255] });
     for (const cab of ARCADES) out.push({ x: cab.x + 7, y: cab.y + 12, r: 18, c: [255, 120, 200] });
     out.push({ x: VENDING.x + 14, y: VENDING.y + 20, r: 24, c: [160, 230, 255] });
+    out.push({ x: DARTBOARD.cx, y: DARTBOARD.cy + 14, r: 26, c: warm });
+    out.push({ x: CHESS.x + 15, y: CHESS.y + 4, r: 26, c: warm });
+    out.push({ x: PINGPONG.x + 24, y: PINGPONG.y + 4, r: 30, c: warm });
+    if (season === 'christmas' || season === 'halloween') {
+      const c = season === 'christmas' ? [255, 210, 150] : [255, 150, 60];
+      for (const p of PLANTS) out.push({ x: p.tile[0] * T + 8, y: p.tile[1] * T + 4, r: 20, c });
+    }
     out.push({ x: COFFEE_BAR.x + 24, y: COFFEE_BAR.y + 18, r: 24, c: warm });
     out.push({ x: TABLE.x + 24, y: TABLE.y + 6, r: 40, c: warm });
     out.push({ x: KITCHEN.x + 32, y: KITCHEN.y + 12, r: 30, c: warm });
@@ -2954,6 +3441,8 @@
     drawDepartments();
     drawTvScreen(t);
     drawHoop(t, false);
+    drawDartBoard(t);
+    drawSeasonLive(t, seasonDt(t));
 
     const items = [];
     if (DESKY) for (const st of STATIONS) if (!st.lead) items.push({ y: st.deskTopY + 22, draw: () => drawStation(st, t) });
@@ -2977,11 +3466,16 @@
     items.push({ y: 4 * T, draw: () => sprite(S.vendingMachine(), VENDING.x, VENDING.y) });
     ARCADES.forEach((cab, i) => items.push({ y: 4 * T, draw: () => drawArcade(cab, i, t) }));
     items.push({ y: POOL.y + POOL.h, draw: () => drawPool(t) });
+    items.push({ y: PINGPONG.y + PINGPONG.h, draw: () => drawPingPong(t) });
+    items.push({ y: CHESS.y + CHESS.h, draw: () => drawChess(t) });
+    for (const spot of ACTIVITY_SPOTS) {
+      if (spot.stool) items.push({ y: spot.sortY - 0.5, draw: () => sprite(S.stool(), spot.pos.x - 5, spot.pos.y - 5) });
+    }
     for (const spot of ACTIVITY_SPOTS) {
       if (spot.bag) items.push({ y: spot.sortY + 0.5, draw: () => sprite(S.beanBag(spot.bag), spot.pos.x - 8, spot.pos.y - 5) });
     }
     for (const p of PLANTS) {
-      items.push({ y: (p.tile[1] + 1) * T, draw: () => sprite(S.plant(p.kind), p.tile[0] * T + 1, (p.tile[1] + 1) * T - 22) });
+      items.push({ y: (p.tile[1] + 1) * T, draw: () => sprite(S.seasonPlant(season, p.kind), p.tile[0] * T + 1, (p.tile[1] + 1) * T - 22) });
     }
     if (features.pet) items.push({ y: pet.y - 0.5, draw: () => drawPet(t) });
     const rb = features.hoops ? readyBall() : null;
@@ -3002,7 +3496,7 @@
           // Gamers bounce a little on their bean bags.
           const bob = place && place.act === 'game' && Math.floor(t / 260 + (actor.palette % 3)) % 4 === 0 ? 1 : 0;
           sprite(S.character(actor.palette, poseFor(actor, t)), actor.x - 8, actor.y - 24 - bob, actor.alpha);
-          if (isLead(actor)) sprite(S.crown(), actor.x - 3, actor.y - 28 - bob, actor.alpha);
+          drawHeadgear(actor, actor.x, actor.y - bob, actor.alpha);
           drawCarry(actor, t);
         },
       });
@@ -3018,6 +3512,7 @@
     wctx.clearRect(0, 0, WORLD_W, WORLD_H);
     for (const actor of actors.values()) if (!actor.leaving) drawBubble(actor, t);
     drawPlanes(t);
+    drawDartFlights(t);
     drawHoopOverlay(t);
     drawConfetti(t, Math.min(0.1, (t - (lastOverlayAt || t)) / 1000));
     lastOverlayAt = t;
@@ -4027,6 +4522,7 @@
     { key: 'dayNight', name: 'Day and night', desc: 'Sky and lights follow your clock' },
     { key: 'effects', name: 'Paper planes, rockets and confetti', desc: 'Calls, reports and pushes fly across the office; passing tests get confetti' },
     { key: 'pet', name: 'Office cat', desc: 'Pixel wanders, naps and cheers when tests pass' },
+    { key: 'seasons', name: 'Seasonal decorations', desc: 'Lights, hats, plants and weather in the windows for the time of year (set pixelOffice.season to pick one)' },
     { key: 'hoops', name: 'Hoop in the lounge', desc: 'Drag back from the ball and let go to shoot; click the hoop for a 30-second shootout' },
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
     { section: 'Control' },
@@ -4046,6 +4542,7 @@
   }
 
   function applyFeatures() {
+    refreshSeason();
     renderSound();
     updateMusic();
     if (!features.speechBubbles) for (const a of actors.values()) (a.speech = null), (a.speechQueue.length = 0);
@@ -5064,6 +5561,8 @@
         hooksBtn.hidden = !!m.hooks;
         slashCommand = !!m.slashCommand;
         if (m.orientation) setOrientation(m.orientation);
+        seasonSetting = String(m.season || 'auto');
+        refreshSeason();
         applyFeatures();
         break;
       case 'showChat':
@@ -6399,6 +6898,18 @@
     /** Is the background music playing (scheduler running)? */
     musicPlaying: () => !!music.timer,
     tone,
+    /** Force a season (spring, summer, autumn, winter, halloween, christmas), 'auto' or 'off'. */
+    setSeason(name) {
+      seasonSetting = name === 'off' ? 'off' : name || 'auto';
+      features.seasons = name !== 'off';
+      refreshSeason();
+    },
+    world: { w: WORLD_W, h: WORLD_H },
+    dartGame,
+    pong,
+    chess,
+    LOUNGE,
+    claimSpot,
     /** Pretend it's this hour (0-24), or null for the real time. */
     setHour(h) {
       hourOverride = h;

@@ -1301,6 +1301,209 @@
     });
   }
 
+  // ------------------------------------------------------------------ lounge games
+
+  /** Ping-pong table, 48 x 26. The playing surface is x 1..46, y 1..20; the ball is drawn live. */
+  const PINGPONG_TOP = { x: 1, y: 1, w: 46, h: 20 };
+  function pingPongTable() {
+    return cached('pingPongTable', 48, 26, (R) => {
+      R(0, 0, 48, 22, '#173a73');
+      R(1, 1, 46, 20, '#2a62b8');
+      R(1, 1, 46, 1, '#e9edf2');
+      R(1, 20, 46, 1, '#e9edf2');
+      R(1, 1, 1, 20, '#e9edf2');
+      R(46, 1, 1, 20, '#e9edf2');
+      R(2, 10, 44, 1, '#4f86d6');
+      R(23, 0, 2, 22, '#d9dee8'); // the net
+      for (let y = 1; y < 21; y += 2) R(23, y, 2, 1, '#8c93a3');
+      R(23, 0, 2, 1, '#ffffff');
+      R(3, 22, 3, 4, '#3a3f4d');
+      R(42, 22, 3, 4, '#3a3f4d');
+      R(0, 21, 48, 2, '#14305f');
+    });
+  }
+
+  /** Dart board, 14 x 14, hung on the wall. */
+  function dartBoard() {
+    return cached('dartBoard', 14, 14, (R) => {
+      for (let y = 0; y < 14; y++) {
+        for (let x = 0; x < 14; x++) {
+          const dx = x - 6.5, dy = y - 6.5;
+          const d = Math.hypot(dx, dy);
+          if (d > 6.9) continue;
+          const seg = (Math.floor(((Math.atan2(dy, dx) + Math.PI) / (Math.PI * 2)) * 12) % 2) === 0;
+          let c;
+          if (d < 1.2) c = '#e5584f';
+          else if (d < 2.3) c = '#36b979';
+          else if (d < 4.4) c = seg ? '#f1e6c8' : '#26262f';
+          else if (d < 5.5) c = seg ? '#e5584f' : '#36b979';
+          else if (d < 6.2) c = seg ? '#f1e6c8' : '#26262f';
+          else c = '#4a3322';
+          R(x, y, 1, 1, c);
+        }
+      }
+    });
+  }
+
+  /** Chess table, 30 x 30, seen from above. The board is x 3..26, y 3..26 in 3 px squares; the pieces are drawn live. */
+  const CHESS_BOARD = { x: 3, y: 3, cell: 3 };
+  function chessTable() {
+    return cached('chessTable', 30, 30, (R) => {
+      R(0, 0, 30, 30, '#6b4a32');
+      R(0, 0, 30, 1, '#8a6344');
+      R(0, 28, 30, 2, '#4e3424');
+      for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) R(3 + c * 3, 3 + r * 3, 3, 3, (r + c) % 2 ? '#8a5a36' : '#ecd9a8');
+    });
+  }
+
+  function stool() {
+    return cached('stool', 10, 7, (R) => {
+      R(1, 0, 8, 3, '#b07a48');
+      R(1, 0, 8, 1, '#c99160');
+      R(2, 3, 6, 4, '#6b4a32');
+    });
+  }
+
+  // ------------------------------------------------------------------ seasonal things
+
+  /** Hats the whole office wears in season; [width, height] in the sprite. */
+  function santaHat() {
+    return cached('santaHat', 9, 6, (R) => {
+      R(3, 1, 4, 1, '#d93a3a');
+      R(2, 2, 6, 1, '#d93a3a');
+      R(1, 3, 7, 1, '#c22f2f');
+      R(7, 0, 2, 2, '#f5f1e6');
+      R(0, 4, 9, 2, '#f5f1e6');
+    });
+  }
+  function witchHat() {
+    return cached('witchHat', 9, 7, (R) => {
+      R(4, 0, 1, 1, '#2b2238');
+      R(3, 1, 3, 2, '#2b2238');
+      R(2, 3, 5, 1, '#2b2238');
+      R(2, 4, 5, 1, '#a56ee8');
+      R(0, 5, 9, 2, '#2b2238');
+      R(0, 5, 9, 1, '#3b3050');
+    });
+  }
+  function beanie() {
+    return cached('beanie', 8, 5, (R) => {
+      R(3, 0, 2, 1, '#f5f1e6');
+      R(1, 1, 6, 2, '#4f86f7');
+      R(2, 1, 1, 2, '#e9edf2');
+      R(5, 1, 1, 2, '#e9edf2');
+      R(0, 3, 8, 2, '#2f5fb8');
+    });
+  }
+  function strawHat() {
+    return cached('strawHat', 9, 5, (R) => {
+      R(2, 0, 5, 3, '#e8c36a');
+      R(2, 2, 5, 1, '#e5584f');
+      R(0, 3, 9, 2, '#d8aa4e');
+      R(0, 3, 9, 1, '#f0d27f');
+    });
+  }
+  function flowerPin() {
+    return cached('flowerPin', 5, 5, (R) => {
+      R(1, 0, 3, 1, '#ff8fb8');
+      R(0, 1, 5, 3, '#ff8fb8');
+      R(1, 4, 3, 1, '#ff8fb8');
+      R(2, 2, 1, 1, '#ffd45c');
+    });
+  }
+  const HATS = { christmas: santaHat, halloween: witchHat, winter: beanie, summer: strawHat, spring: flowerPin };
+  function hatFor(season) {
+    return HATS[season] ? HATS[season]() : null;
+  }
+
+  /** The office plants dressed for the season (same 14 x 22 footprint as plant()). */
+  function seasonPlant(season, kind) {
+    if (season === 'christmas') {
+      return cached('xmasTree' + kind, 14, 22, (R) => {
+        R(6, 0, 2, 2, '#ffd45c');
+        R(5, 2, 4, 3, '#2d7440');
+        R(3, 5, 8, 3, '#2f8048');
+        R(1, 8, 12, 4, '#2d7440');
+        R(0, 11, 14, 3, '#3f9a52');
+        R(6, 14, 2, 2, '#6b4a32');
+        R(3, 16, 8, 6, '#a63a3a');
+        R(3, 16, 8, 1, '#c24d4d');
+        R(6, 16, 2, 6, '#f2c14e');
+        for (const [x, y, c] of [[5, 4, '#e5584f'], [8, 7, '#f2c14e'], [3, 10, '#4f86f7'], [10, 10, '#e5584f'], [6, 12, '#ee6fa0'], [2, 13, '#f2c14e'], [11, 13, '#4f86f7']]) R(x, y, 1, 1, c);
+      });
+    }
+    if (season === 'halloween') {
+      return cached('pumpkins' + kind, 14, 22, (R) => {
+        R(4, 9, 7, 3, '#e07a1f');
+        R(2, 11, 11, 11, '#e8861f');
+        R(1, 13, 13, 7, '#e8861f');
+        R(4, 11, 1, 11, '#c96a14');
+        R(9, 11, 1, 11, '#c96a14');
+        R(6, 9, 3, 2, '#4f7a2e');
+        R(7, 8, 1, 1, '#4f7a2e');
+        R(3, 14, 3, 3, '#2b1a0a'); // eyes and grin
+        R(9, 14, 3, 3, '#2b1a0a');
+        R(4, 18, 7, 2, '#2b1a0a');
+        R(5, 18, 1, 1, '#ffd45c');
+        R(9, 18, 1, 1, '#ffd45c');
+        R(4, 15, 1, 1, '#ffd45c');
+        R(10, 15, 1, 1, '#ffd45c');
+      });
+    }
+    if (season === 'summer') {
+      return cached('sunflower' + kind, 14, 22, (R) => {
+        R(6, 5, 2, 9, '#3f9a52');
+        R(3, 9, 3, 2, '#3f9a52');
+        R(8, 7, 3, 2, '#2d7440');
+        for (const [x, y] of [[5, 0], [8, 0], [3, 2], [10, 2], [3, 5], [10, 5], [5, 7], [8, 7]]) R(x, y, 2, 2, '#ffd23f');
+        R(5, 2, 4, 4, '#7a4a1e');
+        R(6, 3, 2, 2, '#5a3412');
+        R(3, 13, 8, 1, '#b8613e');
+        R(3, 14, 8, 8, '#c8734a');
+        R(4, 14, 2, 8, '#d98b60');
+        R(3, 14, 8, 1, '#a85535');
+      });
+    }
+    const dots = {
+      spring: [['#ff8fb8', [[2, 2], [11, 1], [5, 5], [9, 7], [1, 7], [12, 6]]], ['#ffffff', [[3, 0], [10, 4], [6, 8]]]],
+      autumn: [['#e8861f', [[2, 2], [11, 1], [5, 4], [9, 6], [1, 7], [12, 5]]], ['#c0392b', [[4, 1], [10, 3], [7, 7]]]],
+      winter: [['#f5f9ff', [[2, 1], [10, 0], [11, 5], [0, 6], [6, 2], [4, 8], [9, 9]]]],
+    }[season];
+    if (!dots) return plant(kind);
+    return cached('plant-' + season + kind, 14, 22, (R, g) => {
+      g.drawImage(plant(kind), 0, 0);
+      for (const [color, pts] of dots) for (const [x, y] of pts) R(x, y, season === 'winter' ? 2 : 1, 1, color);
+      if (season === 'spring') for (const [x, y] of [[2, 2], [11, 1], [5, 5]]) R(x, y - 1, 1, 3, '#ff8fb8');
+      if (season === 'winter') R(2, 13, 10, 1, '#f5f9ff'); // snow on the pot rim
+    });
+  }
+
+  /** Wreath for the door (christmas), 12 x 12. */
+  function wreath() {
+    return cached('wreath', 12, 12, (R) => {
+      for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
+        const d = Math.hypot(x - 5.5, y - 5.5);
+        if (d < 5.9 && d > 2.6) R(x, y, 1, 1, (x + y) % 3 ? '#2f8048' : '#3f9a52');
+      }
+      R(4, 9, 4, 3, '#d93a3a');
+      R(3, 10, 2, 2, '#d93a3a');
+      R(7, 10, 2, 2, '#d93a3a');
+      for (const [x, y] of [[2, 3], [9, 4], [8, 1], [3, 8]]) R(x, y, 1, 1, '#ffd45c');
+    });
+  }
+
+  /** Cobweb for a wall corner, 14 x 12 (halloween); drawn hanging from the top-left corner. */
+  function cobweb() {
+    return cached('cobweb', 14, 12, (R) => {
+      const W = '#d8dce8';
+      for (let i = 0; i < 14; i++) R(i, 0, 1, 1, W);
+      for (let i = 0; i < 12; i++) R(0, i, 1, 1, W);
+      for (let i = 0; i < 12; i++) R(i, i, 1, 1, W);
+      for (let i = 0; i < 10; i += 1) R(Math.floor(i * 1.3), Math.floor(i * 0.6) + 0, 1, 1, i < 3 ? W : '#00000000');
+      for (const r of [4, 8, 12]) for (let a = 0; a <= 90; a += 12) R(Math.min(13, Math.round(Math.cos((a * Math.PI) / 180) * r)), Math.min(11, Math.round(Math.sin((a * Math.PI) / 180) * r)), 1, 1, W);
+    }, null);
+  }
+
   window.Sprites = {
     PALETTES,
     VARIANTS,
@@ -1346,6 +1549,16 @@
     beanBag,
     poolTable,
     POOL_FELT,
+    pingPongTable,
+    PINGPONG_TOP,
+    dartBoard,
+    chessTable,
+    CHESS_BOARD,
+    stool,
+    hatFor,
+    seasonPlant,
+    wreath,
+    cobweb,
     SIGN_W,
     SIGN_H,
     teamTable,

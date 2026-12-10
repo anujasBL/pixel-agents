@@ -47,6 +47,7 @@ const FEATURES: Record<string, boolean> = {
   approveFromOffice: false,
   pet: true,
   hoops: true,
+  seasons: true,
   showOnSessionStart: false,
 };
 
@@ -215,7 +216,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
       manager.onChat((u) => this.post({ type: 'chat', ...u })),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.postInit()),
       vscode.workspace.onDidChangeConfiguration((e) => {
-        if (['officeName', 'orientation', ...Object.keys(FEATURES), ...Object.keys(OFFICE_NUMBERS)].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
+        if (['officeName', 'orientation', 'season', ...Object.keys(FEATURES), ...Object.keys(OFFICE_NUMBERS)].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postInit();
         if (['agentRoster', 'departments', 'departmentOverrides'].some((k) => e.affectsConfiguration('pixelOffice.' + k))) this.postRoster();
         if (e.affectsConfiguration('pixelOffice.layout') || e.affectsConfiguration('pixelOffice.leadTable')) this.rerender();
       }),
@@ -461,6 +462,7 @@ class OfficeViewProvider implements vscode.WebviewViewProvider, vscode.WebviewPa
       features: officeFeatures(),
       numbers: officeNumbers(),
       orientation: officeOrientation(),
+      season: vscode.workspace.getConfiguration('pixelOffice').get<string>('season', 'auto'),
       hooks: hooksInstalled(this.context.extensionUri),
       slashCommand: slashCommandInstalled(),
       palettes: PALETTE_COUNT,
