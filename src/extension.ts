@@ -48,6 +48,7 @@ const FEATURES: Record<string, boolean> = {
   pet: true,
   hoops: true,
   seasons: true,
+  games: true,
   showOnSessionStart: false,
 };
 

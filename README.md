@@ -54,6 +54,7 @@ Tip: drag the **Pixel HQ** tab into the side bar if you'd rather have the office
 
 **Office life**
 - **[Hoops](#hoops)**: drag back from the ball and shoot, or play a 30-second shootout for a best score.
+- **[Play the lounge games](#play-the-lounge-games)**: throw darts at the board, rally at ping-pong, or drag back from the pool cue ball and clear the rack.
 - **[Lounge life](#lounge-life)**: idle agents play pool, darts, ping-pong, chess, video games and arcade machines, and grab coffee and snacks.
 - **[Seasons](#seasons)**: string lights, Santa hats and a tree for Christmas; pumpkins and witch hats for Halloween; snow, leaves, blossoms and bunting the rest of the year.
 - **[Celebrations](#celebrations)**: confetti and cheering teammates when tests pass.
@@ -143,6 +144,19 @@ bounce and drop into pockets.
 - **Chess**: two players sit at the table and take turns; pieces move, get taken, and a new game starts when a king falls.
 
 A lone player waits for company, so a second agent often joins. A call always wins: they drop everything and head to a desk.
+
+### Play the lounge games
+
+The agents aren't the only ones who get to play. Three of the lounge games are yours to try, each with a best score that is remembered:
+
+| Game | How to play |
+|---|---|
+| 🎯 **Darts** | Click the dart board, then click to throw. Your aim drifts, so time the click for when the crosshair is on the bull. Six darts: bullseye 50, outer bull 25, the thin outer ring 30, the wide ring 10. |
+| 🏓 **Ping-pong** | Click the table, then move the pointer up and down to work your red paddle. Each return scores a point, and beating the other player scores 5 more. Three misses and the game is over. |
+| 🎱 **Pool** | Drag back from the white cue ball and let go to shoot; the further back, the harder. Clear the rack in the fewest shots. Re-rack from the scoreboard. |
+
+A scoreboard appears at the bottom while you play. **Esc** (or **Stop**) ends a game, and the agents step aside while you play. Chess is for the agents to enjoy. Turn the playable games off with
+**Playable lounge games** in the ⚙ menu, or `pixelOffice.games`.
 
 ### Celebrations
 
@@ -446,7 +460,7 @@ the tests passed ("Ada finished: changed 3 files (+57 −12), tests passed ✓")
 
 The ⚙ button in the toolbar opens these settings: a volume slider; switches for the chime, action tones,
 background music, speech bubbles, the leads table, day and night, paper planes, rockets and confetti,
-the office cat, seasonal decorations, the hoop, sessions started elsewhere, approving from the office and showing the office when a session
+the office cat, seasonal decorations, the playable lounge games, the hoop, sessions started elsewhere, approving from the office and showing the office when a session
 starts; how long a lead waits for more work; and links to add the `/pixel-hq` command and to today's report.
 Each is a VS Code setting, so it is remembered. **All settings…** (or *Pixel HQ: Open Settings*)
 opens the full list.
@@ -586,6 +600,7 @@ that it is visible every few seconds; a report older than 12 s counts as gone).
 | `pixelOffice.effects` | `true` | Paper planes for calls and reports, rockets for pushes, confetti when tests pass |
 | `pixelOffice.pet` | `true` | Pixel, the office cat |
 | `pixelOffice.hoops` | `true` | A basketball hoop in the lounge, with 30-second shootouts |
+| `pixelOffice.games` | `true` | Playable lounge games: darts, ping-pong and the pool cue ball |
 | `pixelOffice.seasons` | `true` | Seasonal decorations: lights, hats, plants and weather in the windows |
 | `pixelOffice.season` | `auto` | Fix a theme (`spring`, `summer`, `autumn`, `winter`, `halloween`, `christmas`) or follow the calendar with `auto` |
 | `pixelOffice.notifications` | `whenHidden` | VS Code notifications for approvals, questions and finished turns: `whenHidden`, `always` or `off` |

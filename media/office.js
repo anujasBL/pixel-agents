@@ -684,6 +684,7 @@
     pet: true,
     hoops: true,
     seasons: true,
+    games: true,
     showOnSessionStart: false,
   };
   /** Claude Code has the /pixel-hq command from this extension. */
@@ -2381,10 +2382,14 @@
     }
     pool.balls = balls.filter((b) => {
       if (!POCKETS.some(([px, py]) => Math.hypot(b.x - px, b.y - py) < 2.6)) return true;
+      poolPocketed(b);
       if (b.cueBall) Object.assign(b, { x: FELT.x + 8, y: FELT.y + FELT.h / 2, vx: 0, vy: 0 });
       return !!b.cueBall;
     });
-    if (pool.balls.length <= 1) rackBalls();
+    if (pool.balls.length <= 1) {
+      poolCleared(t);
+      rackBalls();
+    }
 
     const players = playersAt('pool');
     const moving = pool.balls.some((b) => b.vx || b.vy);
@@ -2399,7 +2404,7 @@
         pool.cue = null;
         pool.nextShotAt = t + rand(1800, 3500);
       }
-    } else if (players.length && !moving && t > pool.nextShotAt) {
+    } else if (players.length && !moving && t > pool.nextShotAt && !(pool.user && t - pool.user.lastAt < 45_000)) {
       const cb = pool.balls.find((b) => b.cueBall);
       const targets = pool.balls.filter((b) => !b.cueBall);
       if (cb && targets.length) {
@@ -2417,6 +2422,7 @@
       wctx.fillStyle = b.c;
       wctx.fillRect(Math.round(b.x) - 1, Math.round(b.y) - 1, 2, 2);
     }
+    drawCueAim();
     const cue = pool.cue;
     const cb = pool.balls.find((b) => b.cueBall);
     if (cue && cb) {
@@ -2494,6 +2500,12 @@
 
   function dartsStep(t) {
     const g = dartGame;
+    if (lg.darts) {
+      g.stuck = [];
+      g.flying = [];
+      g.clearAt = 0;
+      return;
+    }
     for (const a of playersAt('darts')) {
       if (!a.dartAt) a.dartAt = t + rand(700, 1600);
       if (t < a.dartAt || g.stuck.length + g.flying.length >= 6) continue;
@@ -2532,10 +2544,21 @@
       wctx.fillStyle = '#ffd66b';
       for (const [dx, dy] of [[-3, 0], [3, 0], [0, -3], [0, 3]]) wctx.fillRect(Math.round(sp.x + dx * (1 + (t - sp.at) / 400)), Math.round(sp.y + dy * (1 + (t - sp.at) / 400)), 1, 1);
     }
+    userDartsStep(t);
+    if (lg.darts) {
+      for (const d of lg.darts.stuck) {
+        wctx.fillStyle = '#ffd66b';
+        wctx.fillRect(Math.round(d.x) - 1, Math.round(d.y) - 1, 2, 2);
+        wctx.fillStyle = '#ffffff';
+        wctx.fillRect(Math.round(d.x), Math.round(d.y), 1, 1);
+      }
+    }
+    renderGameHud(t);
   }
 
   /** Darts in the air go on the overlay pass, above the coffee bar and anyone standing near it. */
   function drawDartFlights(t) {
+    drawUserDartsOverlay(t);
     for (const f of dartGame.flying) {
       const s = Math.min(1, (t - f.start) / f.dur);
       const e = 1 - (1 - s) * (1 - s);
@@ -2581,6 +2604,10 @@
   }
 
   function drawPingPong(t) {
+    if (lg.pong) {
+      drawPongGame(t);
+      return;
+    }
     pongStep(t);
     sprite(S.pingPongTable(), PINGPONG.x, PINGPONG.y);
     const left = sideActor('pingpong', 0);
@@ -3988,9 +4015,15 @@
 
   canvas.addEventListener('mousedown', (e) => {
     if (hoopMouseDown(e)) return; // picked up the ball: aiming, not panning
+    if (gameMouseDown(e)) return; // a dart throw, or the pool cue ball
     drag = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y, moved: false };
   });
   window.addEventListener('mouseup', (e) => {
+    if (cueAim) {
+      poolRelease();
+      drag = null;
+      return;
+    }
     if (aim) {
       hoopRelease();
       drag = null;
@@ -4005,11 +4038,23 @@
       else if (overSign(wp)) vscode.postMessage({ type: 'renameOffice' });
       else if (overResource(wp) === 'printer') openReport();
       else if (overHoop(wp)) startShootout();
+      else if (overDartBoard(wp)) startDarts();
+      else if (overPingPong(wp)) startPong();
       if (!hit) closeCard();
     }
     drag = null;
   });
   canvas.addEventListener('mousemove', (e) => {
+    if (cueAim) {
+      canvas.style.cursor = 'grabbing';
+      tip.hidden = true;
+      return;
+    }
+    if (lg.darts) {
+      canvas.style.cursor = 'crosshair';
+      tip.hidden = true;
+      return;
+    }
     if (aim) {
       canvas.style.cursor = 'grabbing';
       tip.hidden = true;
@@ -4035,11 +4080,17 @@
     const catHover = !hit && overPet(wp);
     const ballHover = overBall(wp);
     const hoopHover = !hit && overHoop(wp);
-    const clickable = hit || signHover || catHover || hoopHover || (!plaque && overResource(wp) === 'printer');
-    canvas.style.cursor = ballHover ? 'grab' : clickable ? 'pointer' : userZoom ? 'grab' : 'default';
+    const cueHover = overCueBall(wp);
+    const dartHover = !hit && !cueHover && overDartBoard(wp);
+    const tableHover = !hit && !cueHover && overPingPong(wp);
+    const clickable = hit || signHover || catHover || hoopHover || dartHover || tableHover || (!plaque && overResource(wp) === 'printer');
+    canvas.style.cursor = ballHover || cueHover ? 'grab' : clickable ? 'pointer' : userZoom ? 'grab' : 'default';
     if (ballHover) showBallTip(e);
+    else if (cueHover) showGameTip('cue', e);
     else if (hit) showTip(hit, e);
     else if (catHover) showPetTip(e);
+    else if (dartHover) showGameTip('darts', e);
+    else if (tableHover) showGameTip('pong', e);
     else if (hoopHover) showHoopTip(e);
     else if (signHover) showSignTip(e);
     else if (plaque) showPlaqueTip(plaque, e);
@@ -4523,6 +4574,7 @@
     { key: 'effects', name: 'Paper planes, rockets and confetti', desc: 'Calls, reports and pushes fly across the office; passing tests get confetti' },
     { key: 'pet', name: 'Office cat', desc: 'Pixel wanders, naps and cheers when tests pass' },
     { key: 'seasons', name: 'Seasonal decorations', desc: 'Lights, hats, plants and weather in the windows for the time of year (set pixelOffice.season to pick one)' },
+    { key: 'games', name: 'Playable lounge games', desc: 'Click the dart board or the ping-pong table to play; drag back from the pool cue ball to shoot' },
     { key: 'hoops', name: 'Hoop in the lounge', desc: 'Drag back from the ball and let go to shoot; click the hoop for a 30-second shootout' },
     { key: 'showExternalSessions', name: 'Sessions started elsewhere', desc: 'Claude Code chat tabs and other terminals' },
     { section: 'Control' },
@@ -6378,12 +6430,405 @@
 
   window.addEventListener('mousemove', (e) => {
     if (aim) aim.to = worldNear(e, aim.ball.x);
+    if (cueAim) cueAim.to = worldNear(e, POOL.x);
+    if (lg.darts) lg.darts.mouse = worldNear(e, DARTBOARD.cx);
+    if (lg.pong) lg.pong.mouseY = worldNear(e, PINGPONG.x).y;
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (aim) aim = null;
+    else if (cueAim) cueAim = null;
+    else if (lg.darts) endDarts(true);
+    else if (lg.pong) endPong(true);
     else if (hoop.game) endShootout(true);
   });
+
+  // ------------------------------------------------------------------ playable lounge games
+
+  /**
+   * Games the user can play, like the hoop. Darts: click the board, then click again to throw while the aim
+   * drifts; six darts, best score kept. Ping-pong: click the table, then move the pointer up and down to
+   * work your paddle; three lives. Pool: drag back from the cue ball and let go. Esc stops a game.
+   */
+  const lg = {
+    darts: null, // { left, score, flying, stuck, mouse, over }
+    dartsFinal: null,
+    pong: null, // { score, lives, ball, py, oy, mouseY, ... }
+    pongFinal: null,
+    poolFinal: null,
+    best: Object.assign({ darts: 0, pong: 0, pool: 0 }, (vscode.getState() || {}).gameBest),
+  };
+  let cueAim = null; // { to: { x, y } }
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  function saveBest() {
+    vscode.setState({ ...(vscode.getState() || {}), gameBest: lg.best });
+  }
+
+  const overDartBoard = (wp) => features.games && !lg.pong && Math.hypot(wp.x - DARTBOARD.cx, wp.y - DARTBOARD.cy) <= 9;
+  const overPingPong = (wp) => features.games && !lg.darts && !lg.pong && wp.x >= PINGPONG.x && wp.x <= PINGPONG.x + PINGPONG.w && wp.y >= PINGPONG.y && wp.y <= PINGPONG.y + PINGPONG.h - 4;
+  function overCueBall(wp) {
+    if (!features.games || pool.cue || lg.darts || lg.pong || pool.balls.some((b) => b.vx || b.vy)) return false;
+    const cb = pool.balls.find((b) => b.cueBall);
+    return !!cb && Math.hypot(wp.x - cb.x, wp.y - cb.y) <= 5;
+  }
+
+  function gameMouseDown(e) {
+    if (!features.games || e.button !== 0) return false;
+    if (lg.darts) {
+      throwDart();
+      return true;
+    }
+    const wp = worldFromEvent(e);
+    if (overCueBall(wp)) {
+      cueAim = { to: wp };
+      tip.hidden = true;
+      canvas.style.cursor = 'grabbing';
+      return true;
+    }
+    return false;
+  }
+
+  function showGameTip(kind, e) {
+    const b = lg.best;
+    const html = {
+      darts: '<div class="tip-title">🎯 Darts</div><div class="tip-sub">' + (b.darts ? 'Best: ' + b.darts + ' pts' : 'Six darts, highest score wins') + '</div><div class="tip-hint">Click to play. The aim drifts: click to throw when it is on the bull. Esc stops</div>',
+      pong: '<div class="tip-title">🏓 Ping-pong</div><div class="tip-sub">' + (b.pong ? 'Best: ' + b.pong : 'Return the ball, three lives') + '</div><div class="tip-hint">Click the table, then move the pointer up and down to work your paddle. Esc stops</div>',
+      cue: '<div class="tip-title">🎱 Pool</div><div class="tip-sub">' + (b.pool ? 'Best rack: ' + b.pool + ' shots' : 'Clear the rack in the fewest shots') + '</div><div class="tip-hint">Drag back from the cue ball and let go. Further back is harder</div>',
+    }[kind];
+    tip.innerHTML = html;
+    placeTip(e);
+  }
+
+  // ---- darts
+
+  /** Where a dart thrown right now would land: the pointer, swaying. */
+  function dartReticle(t) {
+    const m = lg.darts.mouse;
+    return { x: m.x + Math.sin(t / 260) * 3.2 + Math.sin(t / 97) * 0.8, y: m.y + Math.cos(t / 310) * 3.2 };
+  }
+  const dartScore = (d) => (d < 1.2 ? 50 : d < 2.3 ? 25 : d < 4.4 ? 10 : d < 5.5 ? 30 : d < 6.2 ? 10 : d < 6.9 ? 5 : 0);
+
+  function startDarts() {
+    if (lg.darts || !features.games) return;
+    const t = now();
+    endPong(true);
+    lg.dartsFinal = null;
+    lg.darts = { left: 6, score: 0, flying: null, stuck: [], mouse: { x: DARTBOARD.cx, y: DARTBOARD.cy }, over: 0 };
+    tip.hidden = true;
+    gameSound('move');
+    renderGameHud(t);
+  }
+
+  function throwDart() {
+    const g = lg.darts;
+    if (!g || g.over || g.flying || g.left <= 0) return;
+    const t = now();
+    const r = dartReticle(t);
+    g.left--;
+    g.flying = { x0: DARTBOARD.cx + 3, y0: DARTBOARD.cy + 76, tx: r.x, ty: r.y, start: t, dur: 360 };
+    gameSound('dart');
+  }
+
+  function userDartsStep(t) {
+    const g = lg.darts;
+    if (!g) return;
+    if (!features.games) return endDarts(true);
+    if (g.over) {
+      if (t - g.over > 3500) lg.darts = null;
+      return;
+    }
+    const f = g.flying;
+    if (!f || t < f.start + f.dur) return;
+    g.flying = null;
+    g.stuck.push({ x: f.tx, y: f.ty });
+    const pts = dartScore(Math.hypot(f.tx - DARTBOARD.cx, f.ty - DARTBOARD.cy));
+    g.score += pts;
+    if (pts >= 50) dartGame.spark = { x: f.tx, y: f.ty, at: t };
+    gameSound(pts >= 50 ? 'bull' : 'dart');
+    hoopText(f.tx, f.ty - 8, pts >= 50 ? 'Bullseye! 50' : pts ? '+' + pts : 'Miss', pts >= 50 ? '#ffd166' : pts >= 30 ? '#7fe3a0' : '#ffffff', pts >= 50 ? 1 : 0);
+    if (g.left <= 0) {
+      g.over = t;
+      const best = g.score > lg.best.darts;
+      if (best) {
+        lg.best.darts = g.score;
+        saveBest();
+      }
+      lg.dartsFinal = { score: g.score, best, at: t };
+      gameSound(best ? 'bull' : 'move');
+    }
+  }
+
+  function endDarts(stopped) {
+    if (!lg.darts) return;
+    lg.darts = null;
+    if (stopped) lg.dartsFinal = null;
+    renderGameHud(now());
+  }
+
+  function drawUserDartsOverlay(t) {
+    const g = lg.darts;
+    if (!g) return;
+    if (g.flying) {
+      const f = g.flying;
+      const s = Math.min(1, (t - f.start) / f.dur);
+      const e = 1 - (1 - s) * (1 - s);
+      const x = Math.round(f.x0 + (f.tx - f.x0) * e);
+      const y = Math.round(f.y0 + (f.ty - f.y0) * e - Math.sin(Math.PI * s) * 6);
+      wctx.fillStyle = '#ffd66b';
+      wctx.fillRect(x - 1, y, 2, s < 0.8 ? 3 : 2);
+      wctx.fillStyle = '#ffffff';
+      wctx.fillRect(x, y - 1, 1, 1);
+    } else if (!g.over) {
+      const r = dartReticle(t);
+      const x = Math.round(r.x), y = Math.round(r.y);
+      wctx.fillStyle = 'rgba(255,255,255,0.95)';
+      for (const [dx, dy] of [[-4, 0], [-3, 0], [3, 0], [4, 0], [0, -4], [0, -3], [0, 3], [0, 4]]) wctx.fillRect(x + dx, y + dy, 1, 1);
+      wctx.fillStyle = '#ef476f';
+      wctx.fillRect(x, y, 1, 1);
+    }
+  }
+
+  // ---- ping-pong
+
+  function startPong() {
+    if (lg.pong || !features.games) return;
+    const t = now();
+    endDarts(true);
+    lg.pongFinal = null;
+    const top = PINGPONG.y + S.PINGPONG_TOP.y;
+    lg.pong = { score: 0, lives: 3, ball: null, top, ymin: top + 3, ymax: top + 18, px: PINGPONG.x + 3, ox: PINGPONG.x + 44, py: top + 10, oy: top + 10, mouseY: top + 10, serveAt: t + 700, aiMiss: false, last: t };
+    tip.hidden = true;
+    gameSound('move');
+    renderGameHud(t);
+  }
+
+  function endPong(stopped) {
+    const g = lg.pong;
+    if (!g) return;
+    lg.pong = null;
+    const t = now();
+    if (stopped) lg.pongFinal = null;
+    else {
+      const best = g.score > lg.best.pong;
+      if (best) {
+        lg.best.pong = g.score;
+        saveBest();
+      }
+      lg.pongFinal = { score: g.score, best, at: t };
+      gameSound(best ? 'bull' : 'move');
+    }
+    renderGameHud(t);
+  }
+
+  function pongGameStep(t) {
+    const g = lg.pong;
+    const dt = Math.min(0.05, (t - g.last) / 1000);
+    g.last = t;
+    if (!features.games) return endPong(true);
+    g.py = clamp(g.mouseY, g.ymin, g.ymax);
+    const b = g.ball;
+    if (!b) {
+      g.oy += clamp(g.top + 10 - g.oy, -60 * dt, 60 * dt);
+      if (t >= g.serveAt) {
+        g.ball = { x: g.px + 4, y: rand(g.ymin, g.ymax), vx: 70, vy: rand(-22, 22) };
+        g.aiMiss = Math.random() < 0.08;
+      }
+      return;
+    }
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    if (b.y < g.ymin) (b.y = g.ymin), (b.vy = Math.abs(b.vy));
+    if (b.y > g.ymax) (b.y = g.ymax), (b.vy = -Math.abs(b.vy));
+    const target = b.vx > 0 ? (g.aiMiss ? (b.y < g.top + 10 ? g.ymax : g.ymin) : b.y) : g.top + 10;
+    g.oy += clamp(target - g.oy, -80 * dt, 80 * dt);
+    const coach = sideActor('pingpong', 0);
+    const rival = sideActor('pingpong', 1);
+    if (b.vx < 0 && b.x <= g.px + 1) {
+      if (Math.abs(b.y - g.py) <= 4.2) {
+        b.x = g.px + 1;
+        b.vx = Math.min(150, Math.abs(b.vx) * 1.05);
+        b.vy = clamp(b.vy + (b.y - g.py) * 7, -70, 70);
+        g.score++;
+        gameSound('tock');
+        if (coach) coach.waveUntil = t + 240;
+      } else if (b.x < g.px - 3) {
+        g.lives--;
+        g.ball = null;
+        g.serveAt = t + 1000;
+        hoopText(g.px + 8, g.top + 8, 'Miss', '#ef6b62', 0);
+        gameSound('move');
+        if (g.lives <= 0) endPong(false);
+      }
+    } else if (b.vx > 0 && b.x >= g.ox - 1) {
+      if (!g.aiMiss && Math.abs(b.y - g.oy) <= 4.2) {
+        b.x = g.ox - 1;
+        b.vx = -Math.abs(b.vx);
+        b.vy = clamp(b.vy + (b.y - g.oy) * 5 + rand(-10, 10), -70, 70);
+        gameSound('tock');
+        if (rival) rival.waveUntil = t + 240;
+      } else if (b.x > g.ox + 3) {
+        g.score += 5;
+        g.ball = null;
+        g.serveAt = t + 900;
+        g.aiMiss = false;
+        hoopText(g.ox - 10, g.top + 8, 'Point! +5', '#7fe3a0', 0);
+        gameSound('bull');
+      }
+    }
+  }
+
+  function drawPongGame(t) {
+    pongGameStep(t);
+    sprite(S.pingPongTable(), PINGPONG.x, PINGPONG.y);
+    const g = lg.pong;
+    if (!g) return;
+    wctx.fillStyle = '#d93a3a';
+    wctx.fillRect(Math.round(g.px) - 1, Math.round(g.py) - 3, 2, 6);
+    wctx.fillStyle = '#2b2f3a';
+    wctx.fillRect(Math.round(g.ox) - 1, Math.round(g.oy) - 3, 2, 6);
+    const b = g.ball;
+    if (!b) return;
+    const k = clamp((b.x - g.px) / (g.ox - g.px), 0, 1);
+    const z = 4 * Math.sin(Math.PI * ((k * 2) % 1));
+    wctx.fillStyle = 'rgba(0,0,0,0.25)';
+    wctx.fillRect(Math.round(b.x), Math.round(b.y), 2, 1);
+    wctx.fillStyle = '#fff7e0';
+    wctx.fillRect(Math.round(b.x), Math.round(b.y - z - 1), 2, 2);
+  }
+
+  // ---- pool
+
+  const POOL_PULL = 26; // longest pull back, world px
+  function poolAim() {
+    const cb = pool.balls.find((b) => b.cueBall);
+    if (!cueAim || !cb) return null;
+    const dx = cb.x - cueAim.to.x, dy = cb.y - cueAim.to.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 3) return null;
+    return { cb, ux: dx / len, uy: dy / len, power: Math.min(len, POOL_PULL) / POOL_PULL, pull: Math.min(len, POOL_PULL) };
+  }
+
+  function poolRelease() {
+    const a = poolAim();
+    cueAim = null;
+    if (!a || pool.cue || pool.balls.some((b) => b.vx || b.vy)) return;
+    const speed = 40 + a.power * 120;
+    a.cb.vx = a.ux * speed;
+    a.cb.vy = a.uy * speed;
+    const t = now();
+    if (!pool.user) pool.user = { shots: 0, potted: 0, lastAt: t, start: pool.balls.length - 1 };
+    pool.user.shots++;
+    pool.user.lastAt = t;
+    lg.poolFinal = null;
+    gameSound('tock');
+    renderGameHud(t);
+  }
+
+  function drawCueAim() {
+    const a = poolAim();
+    if (!a) return;
+    // the cue, pulled back along the line of the shot, and dots showing where the ball will go
+    for (let i = 0; i < 14; i++) {
+      const d = 2 + a.pull * 0.6 + i;
+      wctx.fillStyle = i < 2 ? '#f5f1e6' : i < 10 ? '#c9a36a' : '#5a3d29';
+      wctx.fillRect(Math.round(a.cb.x - a.ux * d), Math.round(a.cb.y - a.uy * d), 1, 1);
+    }
+    wctx.fillStyle = 'rgba(255,255,255,0.7)';
+    for (let i = 3; i < 3 + Math.round(4 + a.power * 8); i += 2) wctx.fillRect(Math.round(a.cb.x + a.ux * i), Math.round(a.cb.y + a.uy * i), 1, 1);
+  }
+
+  /** A ball dropped into a pocket; the user's shots keep score. */
+  function poolPocketed(b) {
+    if (!pool.user) return;
+    if (b.cueBall) hoopText(b.x, b.y - 6, 'Scratch', '#ef6b62', 0);
+    else {
+      pool.user.potted++;
+      hoopText(b.x, b.y - 6, 'Potted!', '#7fe3a0', 0);
+      gameSound('bull');
+    }
+    renderGameHud(now());
+  }
+
+  function poolCleared(t) {
+    const u = pool.user;
+    pool.user = null;
+    if (!u || !u.shots) return;
+    const best = u.start >= 6 && (!lg.best.pool || u.shots < lg.best.pool); // only a full rack counts
+    if (best) {
+      lg.best.pool = u.shots;
+      saveBest();
+    }
+    lg.poolFinal = { shots: u.shots, best, at: t };
+    hoopText(POOL.x + 24, POOL.y + 6, best ? 'New best: ' + u.shots + ' shots!' : 'Rack cleared in ' + u.shots, best ? '#ffd166' : '#ffffff', 1);
+    gameSound(best ? 'bull' : 'move');
+    renderGameHud(t);
+  }
+
+  // ---- scoreboard
+
+  let gameHud = null;
+  let gameHudSig = '';
+  function renderGameHud(t) {
+    let sig = '';
+    let html = '';
+    const d = lg.darts, p = lg.pong, u = pool.user;
+    if (u && t - u.lastAt > 45_000) pool.user = null; // walked away from a half-played rack
+    if (d && !d.over) {
+      sig = 'd|' + d.score + '|' + d.left;
+      html = '<span>🎯 Darts</span><b>' + d.score + ' pts</b><span>' + d.left + ' left</span><span class="dim">best ' + lg.best.darts + '</span><button type="button" data-game="stop">Stop</button>';
+    } else if (p) {
+      sig = 'p|' + p.score + '|' + p.lives;
+      html = '<span>🏓 Rally</span><b>' + p.score + '</b><span>' + '❤'.repeat(Math.max(0, p.lives)) + '</span><span class="dim">best ' + lg.best.pong + '</span><button type="button" data-game="stop">Stop</button>';
+    } else if (pool.user) {
+      sig = 'u|' + pool.user.shots + '|' + pool.user.potted;
+      html = '<span>🎱 Pool</span><b>' + pool.user.shots + ' shots</b><span>' + pool.user.potted + ' of ' + pool.user.start + ' potted</span>' + (lg.best.pool ? '<span class="dim">best ' + lg.best.pool + '</span>' : '') + '<button type="button" data-game="rerack">Re-rack</button>';
+    } else if (d && d.over && lg.dartsFinal) {
+      const f = lg.dartsFinal;
+      sig = 'df';
+      html = '<span>🎯 ' + (f.best ? 'New best!' : 'Done') + '</span><b>' + f.score + ' pts</b><span class="dim">best ' + lg.best.darts + '</span><button type="button" data-game="darts">Play again</button>';
+    } else if (lg.dartsFinal && t - lg.dartsFinal.at < 5000) {
+      const f = lg.dartsFinal;
+      sig = 'df';
+      html = '<span>🎯 ' + (f.best ? 'New best!' : 'Done') + '</span><b>' + f.score + ' pts</b><span class="dim">best ' + lg.best.darts + '</span><button type="button" data-game="darts">Play again</button>';
+    } else if (lg.pongFinal && t - lg.pongFinal.at < 5000) {
+      const f = lg.pongFinal;
+      sig = 'pf';
+      html = '<span>🏓 ' + (f.best ? 'New best!' : 'Game over') + '</span><b>' + f.score + '</b><span class="dim">best ' + lg.best.pong + '</span><button type="button" data-game="pong">Play again</button>';
+    } else if (lg.poolFinal && t - lg.poolFinal.at < 5000) {
+      const f = lg.poolFinal;
+      sig = 'uf';
+      html = '<span>🎱 ' + (f.best ? 'New best!' : 'Rack cleared') + '</span><b>' + f.shots + ' shots</b><span class="dim">best ' + lg.best.pool + '</span>';
+    }
+    if (sig === gameHudSig) return;
+    gameHudSig = sig;
+    if (!sig) {
+      if (gameHud) gameHud.hidden = true;
+      return;
+    }
+    if (!gameHud) {
+      gameHud = document.createElement('div');
+      gameHud.id = 'gameHud';
+      gameHud.setAttribute('role', 'status');
+      gameHud.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-game]');
+        if (!btn) return;
+        const what = btn.dataset.game;
+        if (what === 'stop') {
+          if (lg.darts) endDarts(true);
+          else endPong(true);
+        } else if (what === 'darts') (lg.darts = null), startDarts();
+        else if (what === 'pong') startPong();
+        else if (what === 'rerack') {
+          pool.user = null;
+          rackBalls();
+        }
+        renderGameHud(now());
+      });
+      document.body.appendChild(gameHud);
+    }
+    gameHud.hidden = false;
+    gameHud.innerHTML = html;
+  }
 
   // ------------------------------------------------------------------ task board
 
@@ -6905,6 +7350,9 @@
       refreshSeason();
     },
     world: { w: WORLD_W, h: WORLD_H },
+    lg,
+    DARTBOARD,
+    PINGPONG,
     dartGame,
     pong,
     chess,

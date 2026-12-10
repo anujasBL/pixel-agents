@@ -312,6 +312,11 @@
           "default": true,
           "description": "A basketball hoop in the lounge: drag back from the ball and let go to shoot, or click the hoop for a 30-second shootout."
         },
+        "pixelOffice.games": {
+          "type": "boolean",
+          "default": true,
+          "description": "Playable lounge games: click the dart board or the ping-pong table to play, or drag back from the pool cue ball to shoot."
+        },
         "pixelOffice.seasons": {
           "type": "boolean",
           "default": true,
