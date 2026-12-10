@@ -55,7 +55,7 @@ Tip: drag the **Pixel HQ** tab into the side bar if you'd rather have the office
 **Office life**
 - **[Hoops](#hoops)**: drag back from the ball and shoot, or play a 30-second shootout for a best score.
 - **[Play the lounge games](#play-the-lounge-games)**: throw darts at the board, rally at ping-pong, or drag back from the pool cue ball and clear the rack.
-- **[Lounge life](#lounge-life)**: idle agents play pool, darts, ping-pong, chess, video games and arcade machines, and grab coffee and snacks.
+- **[Lounge life](#lounge-life)**: idle agents play pool, darts, ping-pong, video games and arcade machines, and grab coffee and snacks.
 - **[Seasons](#seasons)**: string lights, Santa hats and a tree for Christmas; pumpkins and witch hats for Halloween; snow, leaves, blossoms and bunting the rest of the year.
 - **[Celebrations](#celebrations)**: confetti and cheering teammates when tests pass.
 - **[Time of day](#time-of-day)**: the windows show the real sky, and the office dims to lamp light after dark.
@@ -131,17 +131,16 @@ parcels with it. Hover the outbox for the commits waiting to be pushed and the l
 
 ![Agents playing pool, video games and arcade machines in the lounge](docs/media/lounge-life.gif)
 
-![The lounge with a chess game, a ping-pong match, darts and pool going, dressed for Christmas](docs/media/lounge-games.png)
+![The lounge with ping-pong and pool going, dressed for Christmas](docs/media/lounge-games.png)
 
 The lounge (right room) has a sofa corner, a coffee bar with an espresso machine,
-a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets, a pool table, a ping-pong table, a dart board and a chess table. Agents waiting
+a snack vending machine, a game corner (wall TV, console, bean bags), two arcade cabinets, a pool table, a ping-pong table and a dart board. Agents waiting
 for a call wander off now and then: they brew a coffee (steam, then they carry the mug around), grab a
 snack, play a racing game on the TV (a second agent often joins), play an arcade shooter, or shoot pool. Balls really roll,
 bounce and drop into pockets.
 
 - **Ping-pong**: two players rally across the net, the ball bouncing on each half, until someone misses and serves again.
 - **Darts**: up to two players throw at the board above the coffee bar. The darts stay in the board, in the thrower's shirt colour, and a bullseye gets a sparkle. After six darts the board is cleared.
-- **Chess**: two players sit at the table and take turns; pieces move, get taken, and a new game starts when a king falls.
 
 A lone player waits for company, so a second agent often joins. A call always wins: they drop everything and head to a desk.
 
@@ -155,7 +154,7 @@ The agents aren't the only ones who get to play. Three of the lounge games are y
 | 🏓 **Ping-pong** | Click the table, then move the pointer up and down to work your red paddle. Each return scores a point, and beating the other player scores 5 more. Three misses and the game is over. |
 | 🎱 **Pool** | Drag back from the white cue ball and let go to shoot; the further back, the harder. Clear the rack in the fewest shots. Re-rack from the scoreboard. |
 
-A scoreboard appears at the bottom while you play. **Esc** (or **Stop**) ends a game, and the agents step aside while you play. Chess is for the agents to enjoy. Turn the playable games off with
+A scoreboard appears at the bottom while you play. **Esc** (or **Stop**) ends a game, and the agents step aside while you play. Turn the playable games off with
 **Playable lounge games** in the ⚙ menu, or `pixelOffice.games`.
 
 ### Celebrations

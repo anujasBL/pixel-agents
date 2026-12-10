@@ -208,11 +208,9 @@
   ];
   const POOL = { x: (38 + SH_POOL) * T, y: 7 * T + 1, w: 48, h: 30, tiles: [[38, 7], [39, 7], [40, 7], [38, 8], [39, 8], [40, 8]].map(([x, y]) => [x + SH_POOL, y]) };
 
-  // Lounge games: ping-pong along the bottom of the pool corner, a dart board above the coffee bar, a chess table by the sofas.
+  // Lounge games: ping-pong along the bottom of the pool corner, a dart board above the coffee bar.
   const PINGPONG = { x: (35 + SH_POOL) * T, y: 11 * T + 2, w: 48, h: 26, tiles: [35, 36, 37].flatMap((x) => [11, 12].map((y) => [x + SH_POOL, y])) };
   const DARTBOARD = { x: (31 + SH_BAR) * T + 1, y: 9, w: 14, h: 14, cx: (31 + SH_BAR) * T + 8, cy: 16 };
-  const CHESS = { x: (25 + SH_L) * T + 1, y: 11 * T + 1, w: 30, h: 30, tiles: [25, 26].flatMap((x) => [11, 12].map((y) => [x + SH_L, y])) };
-  const CHESS_SEAT_Y = 11 * T + 26;
 
   /** Places in the lounge. Seats are preferred over standing spots. */
   const LOUNGE = [
@@ -239,13 +237,11 @@
     { act: 'darts', approach: [32 + SH_BAR, 6], dir: 'up', side: 1 },
     { act: 'pingpong', approach: [34 + SH_POOL, 11], dir: 'right', side: 0 },
     { act: 'pingpong', approach: [38 + SH_POOL, 11], dir: 'left', side: 1 },
-    { act: 'chess', approach: [24 + SH_L, 11], pos: { x: (24 + SH_L) * T + 9, y: CHESS_SEAT_Y }, pose: 'sit', dir: 'right', sortY: CHESS_SEAT_Y + 4, stool: true, side: 0 },
-    { act: 'chess', approach: [27 + SH_L, 11], pos: { x: (27 + SH_L) * T + 7, y: CHESS_SEAT_Y }, pose: 'sit', dir: 'left', sortY: CHESS_SEAT_Y + 4, stool: true, side: 1 },
   ];
   for (const a of ACTIVITY_SPOTS) LOUNGE.push(a);
-  const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000], darts: [20_000, 45_000], pingpong: [25_000, 60_000], chess: [40_000, 90_000] };
+  const ACT_MS = { coffee: [6000, 9000], snack: [4000, 6500], game: [25_000, 50_000], pool: [30_000, 70_000], arcade: [15_000, 35_000], darts: [20_000, 45_000], pingpong: [25_000, 60_000] };
   /** Activities for two: a lone player waits for company, so these are joined more often. */
-  const TWO_PLAYER = ['pool', 'game', 'darts', 'pingpong', 'chess'];
+  const TWO_PLAYER = ['pool', 'game', 'darts', 'pingpong'];
 
   /** Office nameplate on the back wall, between the whiteboard and the clock. */
   const SIGN = { x: 116 + MID * T, y: 7, w: S.SIGN_W, h: S.SIGN_H };
@@ -303,7 +299,7 @@
   for (const p of PLANTS) block(p.tile[0], p.tile[1]);
   for (const [x, y] of RACK.tiles) block(x, y);
   for (const r of Object.values(RESOURCES)) if (r.tile) block(r.tile[0], r.tile[1]);
-  for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL, PINGPONG, CHESS]) for (const [x, y] of thing.tiles) block(x, y);
+  for (const thing of [COFFEE_BAR, TV_STAND, VENDING, POOL, PINGPONG]) for (const [x, y] of thing.tiles) block(x, y);
   for (const a of ARCADES) block(a.tile[0], a.tile[1]);
   for (let x = 25 + SH_L; x <= 27 + SH_L; x++) {
     block(x, 4); // top sofa
@@ -2469,7 +2465,7 @@
     }
   }
 
-  // ---- lounge games: darts, ping-pong, chess
+  // ---- lounge games: darts and ping-pong
 
   const sideActor = (act, side) => playersAt(act).find((a) => LOUNGE[a.lounge].side === side);
   const lastSeasonT = { v: 0, check: 0 };
@@ -2637,90 +2633,6 @@
     wctx.fillRect(x, Math.round(gy), 2, 1);
     wctx.fillStyle = '#fff7e0';
     wctx.fillRect(x, Math.round(gy - z - 1), 2, 2);
-  }
-
-  // Chess: two players take turns; pieces slide about the board, now and then one is taken, and a game ends after a king falls.
-  const chess = { cells: [], turn: 1, moves: 0, nextAt: 0, last: null, resetAt: 0 };
-
-  function chessReset() {
-    const back = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
-    chess.cells = new Array(64).fill(null);
-    for (let c = 0; c < 8; c++) {
-      chess.cells[c] = { w: 0, k: back[c] };
-      chess.cells[8 + c] = { w: 0, k: 'p' };
-      chess.cells[48 + c] = { w: 1, k: 'p' };
-      chess.cells[56 + c] = { w: 1, k: back[c] };
-    }
-    Object.assign(chess, { turn: 1, moves: 0, last: null, resetAt: 0 });
-  }
-  chessReset();
-
-  function chessMoves(side) {
-    const moves = [];
-    chess.cells.forEach((p, i) => {
-      if (!p || p.w !== side) return;
-      const r = Math.floor(i / 8), c = i % 8;
-      const fwd = side ? -1 : 1;
-      const dirs = p.k === 'p' ? [[fwd, 0], [fwd, -1], [fwd, 1]] : p.k === 'r' ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : p.k === 'b' ? [[1, 1], [1, -1], [-1, 1], [-1, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-      const reach = p.k === 'p' || p.k === 'k' ? 1 : 3;
-      for (const [dr, dc] of dirs) {
-        for (let k = 1; k <= reach; k++) {
-          const nr = r + dr * k, nc = c + dc * k;
-          if (nr < 0 || nr > 7 || nc < 0 || nc > 7) break;
-          const tgt = chess.cells[nr * 8 + nc];
-          if (p.k === 'p' ? (dc === 0 ? tgt : !tgt || tgt.w === side) : tgt && tgt.w === side) break;
-          moves.push({ from: i, to: nr * 8 + nc, cap: !!tgt });
-          if (tgt) break;
-        }
-      }
-    });
-    return moves;
-  }
-
-  function chessStep(t) {
-    const white = sideActor('chess', 0);
-    const black = sideActor('chess', 1);
-    if (chess.resetAt && t >= chess.resetAt) chessReset();
-    if (!white || !black || chess.resetAt || t < chess.nextAt) return;
-    chess.nextAt = t + rand(2200, 4800);
-    const moves = chessMoves(chess.turn);
-    if (!moves.length) {
-      chess.resetAt = t + 2000;
-      return;
-    }
-    const caps = moves.filter((m) => m.cap);
-    const pool = caps.length && Math.random() < 0.35 ? caps : moves;
-    const m = pool[Math.floor(Math.random() * pool.length)];
-    const taken = chess.cells[m.to];
-    chess.cells[m.to] = chess.cells[m.from];
-    chess.cells[m.from] = null;
-    chess.last = { from: m.from, to: m.to, at: t };
-    chess.moves++;
-    (chess.turn ? white : black).waveUntil = t + 350; // reaches out to move
-    gameSound('move');
-    chess.turn = 1 - chess.turn;
-    if ((taken && taken.k === 'k') || chess.moves >= 36) chess.resetAt = t + 2500;
-  }
-
-  function drawChess(t) {
-    chessStep(t);
-    sprite(S.chessTable(), CHESS.x, CHESS.y);
-    const B = S.CHESS_BOARD;
-    const last = chess.last && t - chess.last.at < 900 ? chess.last : null;
-    if (last) {
-      wctx.fillStyle = 'rgba(255,214,107,0.7)';
-      for (const i of [last.from, last.to]) wctx.fillRect(CHESS.x + B.x + (i % 8) * B.cell, CHESS.y + B.y + Math.floor(i / 8) * B.cell, B.cell, B.cell);
-    }
-    chess.cells.forEach((p, i) => {
-      if (!p) return;
-      const x = CHESS.x + B.x + (i % 8) * B.cell, y = CHESS.y + B.y + Math.floor(i / 8) * B.cell;
-      wctx.fillStyle = p.w ? '#f7f3e8' : '#23222b';
-      wctx.fillRect(x, y, 2, 2);
-      if (p.k !== 'p') {
-        wctx.fillStyle = p.k === 'k' || p.k === 'q' ? '#ffd66b' : p.w ? '#b8b2a0' : '#6b6b80';
-        wctx.fillRect(x, y, 1, 1);
-      }
-    });
   }
 
   /** Steam and a blinking light while someone is making coffee. */
@@ -3240,7 +3152,6 @@
     for (const cab of ARCADES) out.push({ x: cab.x + 7, y: cab.y + 12, r: 18, c: [255, 120, 200] });
     out.push({ x: VENDING.x + 14, y: VENDING.y + 20, r: 24, c: [160, 230, 255] });
     out.push({ x: DARTBOARD.cx, y: DARTBOARD.cy + 14, r: 26, c: warm });
-    out.push({ x: CHESS.x + 15, y: CHESS.y + 4, r: 26, c: warm });
     out.push({ x: PINGPONG.x + 24, y: PINGPONG.y + 4, r: 30, c: warm });
     if (season === 'christmas' || season === 'halloween') {
       const c = season === 'christmas' ? [255, 210, 150] : [255, 150, 60];
@@ -3494,7 +3405,6 @@
     ARCADES.forEach((cab, i) => items.push({ y: 4 * T, draw: () => drawArcade(cab, i, t) }));
     items.push({ y: POOL.y + POOL.h, draw: () => drawPool(t) });
     items.push({ y: PINGPONG.y + PINGPONG.h, draw: () => drawPingPong(t) });
-    items.push({ y: CHESS.y + CHESS.h, draw: () => drawChess(t) });
     for (const spot of ACTIVITY_SPOTS) {
       if (spot.stool) items.push({ y: spot.sortY - 0.5, draw: () => sprite(S.stool(), spot.pos.x - 5, spot.pos.y - 5) });
     }
@@ -7355,7 +7265,6 @@
     PINGPONG,
     dartGame,
     pong,
-    chess,
     LOUNGE,
     claimSpot,
     /** Pretend it's this hour (0-24), or null for the real time. */
